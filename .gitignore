@@ -1,0 +1,16 @@
+# Datos privados: sesión de WhatsApp, números y cookies
+.env
+auth_session/
+cookies.txt
+allowed_groups.json
+allowed_groups.json.tmp
+
+# Generados al usar el bot
+node_modules/
+tmp_jobs/
+static_covers/
+bot.log
+*.log
+
+# Respaldos locales
+_backup_*/

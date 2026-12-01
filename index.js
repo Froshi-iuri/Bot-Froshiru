@@ -1,0 +1,4394 @@
+import crypto from 'node:crypto';
+import { execFile } from 'node:child_process';
+import dns from 'node:dns';
+import fs from 'node:fs/promises';
+import path from 'node:path';
+import { pathToFileURL } from 'node:url';
+import { promisify } from 'node:util';
+import * as baileys from '@rexxhayanasi/elaina-baileys';
+import Webp from 'node-webpmux';
+import pino from 'pino';
+import qrcode from 'qrcode-terminal';
+
+// Evita errores ENETUNREACH en redes móviles Android sin IPv6
+dns.setDefaultResultOrder('ipv4first');
+
+const execFileAsync = promisify(execFile);
+
+const makeWASocket = baileys.makeWASocket ?? baileys.default?.default ?? baileys.default;
+const {
+  useMultiFileAuthState,
+  makeCacheableSignalKeyStore,
+  DisconnectReason,
+  fetchLatestWaWebVersion,
+  fetchLatestBaileysVersion,
+  downloadMediaMessage,
+  prepareWAMessageMedia,
+  generateWAMessageFromContent,
+  Browsers,
+  proto,
+} = baileys;
+
+const EXTERNAL_CONFIG_PATH = path.resolve('./bot.config.js');
+
+// Datos sensibles (números y LIDs) se leen del archivo .env (ver .env.example).
+// process.loadEnvFile viene incluido en Node 20.12+; si no hay .env se ignora.
+try {
+  process.loadEnvFile?.(path.resolve('./.env'));
+} catch (err) {
+  if (err?.code !== 'ENOENT') console.warn('[AVISO] No se pudo leer .env:', err?.message || err);
+}
+
+function envDigits(name) {
+  return String(process.env[name] || '').replace(/\D/g, '');
+}
+
+function envList(name) {
+  return String(process.env[name] || '')
+    .split(',')
+    .map((item) => item.trim())
+    .filter(Boolean);
+}
+
+const ENV = {
+  botNumber: envDigits('BOT_NUMBER'),
+  ownerNumber: envDigits('OWNER_NUMBER'),
+  ownerLids: envList('OWNER_LIDS'),
+  selfLids: envList('SELF_LIDS'),
+};
+
+const DEFAULT_CONFIG = {
+  ownerNumber: ENV.ownerNumber,
+  ownerLids: [...ENV.ownerLids],
+  botNumber: ENV.botNumber,
+  selfLids: [...ENV.selfLids],
+  respondInGroupsOnlySelf: true,
+  privateOnlyOwnerAndSelf: false,
+  allowedGroupJids: [],
+  cleanIgnoredGroupKeys: true,
+  packName: 'Audio Stickers',
+  authorName: 'Bot Privado',
+  commandPrefixes: ['/', '|', '#', '!'],
+  usePairingCode: true,
+  quoteReply: true,
+  minReplyDelayMs: 2000,
+  extraRandomDelayMs: 1500,
+  queueCooldownMs: 1500,
+  ackMinDelayMs: 1000,
+  ackMaxDelayMs: 3000,
+  // WhatsApp Android bloquea envío/descarga de WebP > 1 MiB (0x100000 = 1,048,576 bytes).
+  webpHardLimitBytes: 1_048_576,
+  maxWebpBytes: 1_000 * 1024,
+  // WhatsApp Android valida el audio contra 1,000,000 bytes (0xf4240) independiente del WebP.
+  audioHardLimitBytes: 1_000_000,
+  maxAudioBytes: 960_000,
+  defaultLoopSeconds: 8,
+  minLoopSeconds: 2,
+  maxLoopSeconds: 20,
+  tiktokMaxFilesize: '120M',
+  tiktokTimeoutMs: 90_000,
+  downloadMaxHeight: 1080,
+  downloadMaxFilesize: '120M',
+  downloadMaxSendSizeMb: 60,
+  downloadTimeoutMs: 120_000,
+  downloadCookiesFile: './cookies.txt',
+  authDir: path.resolve('./auth_session'),
+  tempRoot: path.resolve('./tmp_jobs'),
+  staticCoversDir: path.resolve('./static_covers'),
+  // Cantidad máxima de trabajos pesados (descarga + FFmpeg) en paralelo.
+  maxConcurrentJobs: 2,
+  // Anti-ban para grupos abiertos
+  groupUserCooldownMs: 10_000,
+  maxPendingQueue: 6,
+  groupAckMode: 'react',
+  maxStickersPerMinutePerUser: 4,
+  maxStickersPerMinuteGlobal: 15,
+  // Tiempos límite: un paso colgado (red o archivo raro) falla en vez de frenar al resto
+  mediaDownloadTimeoutMs: 60_000,
+  mediaUploadTimeoutMs: 120_000,
+  ffmpegTimeoutMs: 300_000,
+  networkOpTimeoutMs: 15_000,
+  maxAckWaitMs: 4_000,
+};
+
+// sharp se carga bajo demanda: si no está instalado, el resto del bot sigue funcionando.
+let sharpModulePromise = null;
+async function getSharp() {
+  if (!sharpModulePromise) {
+    sharpModulePromise = import('sharp')
+      .then((mod) => mod.default ?? mod)
+      .catch((err) => {
+        sharpModulePromise = null;
+        throw new Error(`sharp no está disponible (ejecuta: npm install sharp). ${err?.message || err}`);
+      });
+  }
+  return sharpModulePromise;
+}
+
+const DEFAULT_WEBP_TUNING = {
+  staticQuality: 80,
+  compressionLevelNormal: 4,
+  compressionLevelLong: 4,
+  softScaleMaxQuality: 20,
+  denoiseFilter: 'hqdn3d=3:3:5:5',
+  upgradeProfileThreshold: 0.62,
+  boostThreshold: 0.84,
+  boostMaxQuality: 75,
+  rescuePasses: 3,
+};
+
+const DEFAULT_PROFILES = {
+  normal: [
+    { maxDuration: 8, fps: 30, scale: 448, quality: 55, denoise: false },
+    { maxDuration: 12, fps: 24, scale: 384, quality: 48, denoise: false },
+    { maxDuration: 20, fps: 20, scale: 320, quality: 40, denoise: false },
+    { maxDuration: 35, fps: 16, scale: 256, quality: 32, denoise: false },
+    { maxDuration: 60, fps: 14, scale: 224, quality: 25, denoise: false },
+    { maxDuration: 95, fps: 12, scale: 192, quality: 20, denoise: true },
+    { maxDuration: 130, fps: 8, scale: 160, quality: 16, denoise: true },
+    { maxDuration: 185, fps: 6, scale: 128, quality: 12, denoise: true },
+    { maxDuration: Infinity, fps: 4.5, scale: 128, quality: 9, denoise: true },
+    { maxDuration: Infinity, fps: 3.5, scale: 112, quality: 7, denoise: true },
+  ],
+  fluid: [
+    { maxDuration: 8, fps: 30, scale: 448, quality: 55, denoise: false },
+    { maxDuration: 12, fps: 24, scale: 384, quality: 48, denoise: false },
+    { maxDuration: 20, fps: 20, scale: 320, quality: 40, denoise: false },
+    { maxDuration: 35, fps: 16, scale: 256, quality: 32, denoise: false },
+    { maxDuration: 60, fps: 14, scale: 224, quality: 25, denoise: false },
+    { maxDuration: 95, fps: 10, scale: 176, quality: 20, denoise: true },
+    { maxDuration: 130, fps: 8, scale: 144, quality: 16, denoise: true },
+    { maxDuration: 185, fps: 6, scale: 128, quality: 12, denoise: true },
+    { maxDuration: Infinity, fps: 4.5, scale: 128, quality: 9, denoise: true },
+    { maxDuration: Infinity, fps: 3.5, scale: 112, quality: 7, denoise: true },
+  ],
+  medium: [
+    { maxDuration: 10, fps: 24, scale: 416, quality: 54, denoise: false },
+    { maxDuration: 18, fps: 18, scale: 352, quality: 46, denoise: false },
+    { maxDuration: 30, fps: 14, scale: 304, quality: 38, denoise: false },
+    { maxDuration: 50, fps: 11, scale: 256, quality: 32, denoise: false },
+    { maxDuration: 85, fps: 8, scale: 224, quality: 26, denoise: true },
+    { maxDuration: 130, fps: 5.5, scale: 192, quality: 22, denoise: true },
+    { maxDuration: 190, fps: 4, scale: 176, quality: 18, denoise: true },
+    { maxDuration: Infinity, fps: 3, scale: 160, quality: 15, denoise: true },
+    { maxDuration: Infinity, fps: 2, scale: 144, quality: 13, denoise: true },
+  ],
+  sharp: [
+    { maxDuration: 12, fps: 15, scale: 384, quality: 55, denoise: false },
+    { maxDuration: 25, fps: 10, scale: 320, quality: 45, denoise: false },
+    { maxDuration: 45, fps: 7, scale: 288, quality: 38, denoise: false },
+    { maxDuration: 80, fps: 5, scale: 256, quality: 32, denoise: false },
+    { maxDuration: 130, fps: 3.5, scale: 256, quality: 28, denoise: false },
+    { maxDuration: 200, fps: 2.5, scale: 224, quality: 26, denoise: true },
+    { maxDuration: Infinity, fps: 1.5, scale: 224, quality: 22, denoise: true },
+    { maxDuration: Infinity, fps: 1, scale: 192, quality: 20, denoise: true },
+  ],
+};
+
+function cloneProfiles(src) {
+  return {
+    normal: src.normal.map((p) => ({ ...p })),
+    fluid: src.fluid.map((p) => ({ ...p })),
+    medium: src.medium.map((p) => ({ ...p })),
+    sharp: src.sharp.map((p) => ({ ...p })),
+  };
+}
+
+let CONFIG = { ...DEFAULT_CONFIG };
+let WEBP_TUNING = { ...DEFAULT_WEBP_TUNING };
+let PROFILES = cloneProfiles(DEFAULT_PROFILES);
+
+let lastConfigMtimeMs = null;
+let configSourceState = 'init';
+
+function pickNumber(val, fallback, min = -Infinity, max = Infinity) {
+  if (typeof val !== 'number' || Number.isNaN(val)) return fallback;
+  if (!Number.isFinite(val)) return fallback;
+  return Math.max(min, Math.min(max, val));
+}
+
+function pickString(val, fallback) {
+  return typeof val === 'string' && val.trim().length > 0 ? val.trim() : fallback;
+}
+
+function pickBoolean(val, fallback) {
+  return typeof val === 'boolean' ? val : fallback;
+}
+
+function pickStringArray(val, fallback) {
+  if (!Array.isArray(val)) return [...fallback];
+  return val
+    .filter((item) => typeof item === 'string' && item.trim().length > 0)
+    .map((item) => item.trim());
+}
+
+function pickCommandPrefixes(val, fallback) {
+  if (!Array.isArray(val)) return [...fallback];
+  const seen = new Set();
+  const cleaned = [];
+  for (const item of val) {
+    if (typeof item !== 'string') continue;
+    const trimmed = item.trim();
+    if (!trimmed || /\s/.test(trimmed) || seen.has(trimmed)) continue;
+    seen.add(trimmed);
+    cleaned.push(trimmed);
+  }
+  return cleaned.length > 0 ? cleaned : [...fallback];
+}
+
+function sanitizeProfileList(list, fallback) {
+  if (!Array.isArray(list) || list.length === 0) return fallback.map((p) => ({ ...p }));
+  const cleaned = [];
+  for (const item of list) {
+    if (!item || typeof item !== 'object') continue;
+    const rawMax = item.maxDuration;
+    const maxDuration = rawMax === Infinity || (typeof rawMax === 'number' && rawMax > 0)
+      ? rawMax
+      : Infinity;
+    const fps = pickNumber(item.fps, NaN, 0.5, 60);
+    const scale = Math.max(64, Math.min(512, Math.round(pickNumber(item.scale, NaN, 64, 512))));
+    const quality = Math.round(pickNumber(item.quality, NaN, 1, 100));
+    if (Number.isNaN(fps) || Number.isNaN(scale) || Number.isNaN(quality)) continue;
+    cleaned.push({
+      maxDuration,
+      fps,
+      scale,
+      quality,
+      denoise: Boolean(item.denoise),
+    });
+  }
+  return cleaned.length > 0 ? cleaned : fallback.map((p) => ({ ...p }));
+}
+
+function applyExternalSettings(raw) {
+  const src = raw && typeof raw === 'object' ? raw : {};
+  const bot = src.bot && typeof src.bot === 'object' ? src.bot : {};
+  const access = src.access && typeof src.access === 'object' ? src.access : {};
+  const delays = src.delays && typeof src.delays === 'object' ? src.delays : {};
+  const limits = src.limits && typeof src.limits === 'object' ? src.limits : {};
+  const loop = src.loop && typeof src.loop === 'object' ? src.loop : {};
+  const tuning = src.webpTuning && typeof src.webpTuning === 'object' ? src.webpTuning : {};
+  const profiles = src.profiles && typeof src.profiles === 'object' ? src.profiles : {};
+  const perf = src.performance && typeof src.performance === 'object' ? src.performance : {};
+  const downloader = src.downloader && typeof src.downloader === 'object' ? src.downloader : {};
+  const antiBan = src.antiBan && typeof src.antiBan === 'object' ? src.antiBan : {};
+  const timeouts = src.timeouts && typeof src.timeouts === 'object' ? src.timeouts : {};
+  // Prioridad: .env > bot.config.js > vacío
+  const listOr = (envList_, cfgList) => (envList_.length > 0 ? [...envList_] : pickStringArray(cfgList, []));
+
+  const minLoop = pickNumber(loop.minLoopSeconds, DEFAULT_CONFIG.minLoopSeconds, 1, 60);
+  const maxLoop = Math.max(minLoop, pickNumber(loop.maxLoopSeconds, DEFAULT_CONFIG.maxLoopSeconds, 1, 120));
+  const defaultLoop = Math.max(minLoop, Math.min(maxLoop, pickNumber(loop.defaultLoopSeconds, DEFAULT_CONFIG.defaultLoopSeconds, 1, 120)));
+
+  CONFIG = {
+    ...DEFAULT_CONFIG,
+    ownerNumber: ENV.ownerNumber || pickString(bot.ownerNumber, '').replace(/\D/g, ''),
+    ownerLids: listOr(ENV.ownerLids, bot.ownerLids),
+    botNumber: ENV.botNumber || pickString(bot.botNumber, '').replace(/\D/g, ''),
+    selfLids: listOr(ENV.selfLids, bot.selfLids),
+    respondInGroupsOnlySelf: pickBoolean(access.respondInGroupsOnlySelf, DEFAULT_CONFIG.respondInGroupsOnlySelf),
+    privateOnlyOwnerAndSelf: pickBoolean(access.privateOnlyOwnerAndSelf, DEFAULT_CONFIG.privateOnlyOwnerAndSelf),
+    allowedGroupJids: pickStringArray(access.allowedGroupJids, DEFAULT_CONFIG.allowedGroupJids),
+    cleanIgnoredGroupKeys: pickBoolean(access.cleanIgnoredGroupKeys, DEFAULT_CONFIG.cleanIgnoredGroupKeys),
+    packName: pickString(bot.packName, DEFAULT_CONFIG.packName),
+    authorName: pickString(bot.authorName, DEFAULT_CONFIG.authorName),
+    commandPrefixes: pickCommandPrefixes(bot.commandPrefixes, DEFAULT_CONFIG.commandPrefixes),
+    usePairingCode: pickBoolean(bot.usePairingCode, DEFAULT_CONFIG.usePairingCode),
+    quoteReply: pickBoolean(bot.quoteReply, DEFAULT_CONFIG.quoteReply),
+    minReplyDelayMs: pickNumber(delays.minReplyDelayMs, DEFAULT_CONFIG.minReplyDelayMs, 0, 30_000),
+    extraRandomDelayMs: pickNumber(delays.extraRandomDelayMs, DEFAULT_CONFIG.extraRandomDelayMs, 0, 30_000),
+    queueCooldownMs: pickNumber(delays.queueCooldownMs, DEFAULT_CONFIG.queueCooldownMs, 0, 30_000),
+    ackMinDelayMs: pickNumber(delays.ackMinDelayMs, DEFAULT_CONFIG.ackMinDelayMs, 0, 30_000),
+    ackMaxDelayMs: pickNumber(delays.ackMaxDelayMs, DEFAULT_CONFIG.ackMaxDelayMs, 0, 30_000),
+    webpHardLimitBytes: pickNumber(limits.webpHardLimitBytes, DEFAULT_CONFIG.webpHardLimitBytes, 0, 50 * 1024 * 1024),
+    maxWebpBytes: pickNumber(limits.maxWebpBytes, DEFAULT_CONFIG.maxWebpBytes, 0, 50 * 1024 * 1024),
+    audioHardLimitBytes: pickNumber(limits.audioHardLimitBytes, DEFAULT_CONFIG.audioHardLimitBytes, 0, 50 * 1024 * 1024),
+    maxAudioBytes: pickNumber(limits.maxAudioBytes, DEFAULT_CONFIG.maxAudioBytes, 16_000, 50 * 1024 * 1024),
+    tiktokMaxFilesize: pickString(limits.tiktokMaxFilesize, DEFAULT_CONFIG.tiktokMaxFilesize),
+    tiktokTimeoutMs: pickNumber(limits.tiktokTimeoutMs, DEFAULT_CONFIG.tiktokTimeoutMs, 5_000, 600_000),
+    downloadMaxHeight: pickNumber(downloader.maxHeight, DEFAULT_CONFIG.downloadMaxHeight, 1, 4320),
+    downloadMaxFilesize: pickString(downloader.maxDownloadFilesize, DEFAULT_CONFIG.downloadMaxFilesize),
+    downloadMaxSendSizeMb: pickNumber(downloader.maxSendSizeMb, DEFAULT_CONFIG.downloadMaxSendSizeMb, 1, 2000),
+    downloadTimeoutMs: pickNumber(downloader.timeoutMs, DEFAULT_CONFIG.downloadTimeoutMs, 5_000, 600_000),
+    downloadCookiesFile: pickString(downloader.cookiesFile, DEFAULT_CONFIG.downloadCookiesFile),
+    defaultLoopSeconds: defaultLoop,
+    minLoopSeconds: minLoop,
+    maxLoopSeconds: maxLoop,
+    maxConcurrentJobs: Math.round(pickNumber(perf.maxConcurrentJobs, DEFAULT_CONFIG.maxConcurrentJobs, 1, 8)),
+    groupUserCooldownMs: pickNumber(antiBan.groupUserCooldownMs, DEFAULT_CONFIG.groupUserCooldownMs, 0, 10 * 60_000),
+    maxPendingQueue: Math.round(pickNumber(antiBan.maxPendingQueue, DEFAULT_CONFIG.maxPendingQueue, 0, 500)),
+    groupAckMode: antiBan.groupAckMode === 'text' || antiBan.groupAckMode === 'react'
+      ? antiBan.groupAckMode
+      : DEFAULT_CONFIG.groupAckMode,
+    maxStickersPerMinutePerUser: Math.round(pickNumber(antiBan.maxStickersPerMinutePerUser, DEFAULT_CONFIG.maxStickersPerMinutePerUser, 0, 120)),
+    maxStickersPerMinuteGlobal: Math.round(pickNumber(antiBan.maxStickersPerMinuteGlobal, DEFAULT_CONFIG.maxStickersPerMinuteGlobal, 0, 600)),
+    mediaDownloadTimeoutMs: pickNumber(timeouts.mediaDownloadTimeoutMs, DEFAULT_CONFIG.mediaDownloadTimeoutMs, 5_000, 600_000),
+    mediaUploadTimeoutMs: pickNumber(timeouts.mediaUploadTimeoutMs, DEFAULT_CONFIG.mediaUploadTimeoutMs, 5_000, 600_000),
+    ffmpegTimeoutMs: pickNumber(timeouts.ffmpegTimeoutMs, DEFAULT_CONFIG.ffmpegTimeoutMs, 10_000, 1_800_000),
+    networkOpTimeoutMs: pickNumber(timeouts.networkOpTimeoutMs, DEFAULT_CONFIG.networkOpTimeoutMs, 2_000, 120_000),
+    maxAckWaitMs: pickNumber(timeouts.maxAckWaitMs, DEFAULT_CONFIG.maxAckWaitMs, 500, 60_000),
+  };
+
+  if (CONFIG.ackMaxDelayMs < CONFIG.ackMinDelayMs) {
+    CONFIG.ackMaxDelayMs = CONFIG.ackMinDelayMs;
+  }
+
+  WEBP_TUNING = {
+    ...DEFAULT_WEBP_TUNING,
+    staticQuality: Math.round(pickNumber(tuning.staticQuality, DEFAULT_WEBP_TUNING.staticQuality, 1, 100)),
+    compressionLevelNormal: Math.round(pickNumber(tuning.compressionLevelNormal, DEFAULT_WEBP_TUNING.compressionLevelNormal, 0, 6)),
+    compressionLevelLong: Math.round(pickNumber(tuning.compressionLevelLong, DEFAULT_WEBP_TUNING.compressionLevelLong, 0, 6)),
+    softScaleMaxQuality: Math.round(pickNumber(tuning.softScaleMaxQuality, DEFAULT_WEBP_TUNING.softScaleMaxQuality, 0, 100)),
+    denoiseFilter: pickString(tuning.denoiseFilter, DEFAULT_WEBP_TUNING.denoiseFilter),
+    upgradeProfileThreshold: pickNumber(tuning.upgradeProfileThreshold, DEFAULT_WEBP_TUNING.upgradeProfileThreshold, 0, 1),
+    boostThreshold: pickNumber(tuning.boostThreshold, DEFAULT_WEBP_TUNING.boostThreshold, 0, 1),
+    boostMaxQuality: Math.round(pickNumber(tuning.boostMaxQuality, DEFAULT_WEBP_TUNING.boostMaxQuality, 1, 100)),
+    rescuePasses: Math.round(pickNumber(tuning.rescuePasses, DEFAULT_WEBP_TUNING.rescuePasses, 0, 10)),
+  };
+
+  PROFILES = {
+    normal: sanitizeProfileList(profiles.normal, DEFAULT_PROFILES.normal),
+    fluid: sanitizeProfileList(profiles.fluid, DEFAULT_PROFILES.fluid),
+    medium: sanitizeProfileList(profiles.medium, DEFAULT_PROFILES.medium),
+    sharp: sanitizeProfileList(profiles.sharp, DEFAULT_PROFILES.sharp),
+  };
+
+  if (typeof processingQueue !== 'undefined') {
+    processingQueue.concurrency = CONFIG.maxConcurrentJobs;
+  }
+  if (typeof sendQueue !== 'undefined') {
+    sendQueue.cooldownMs = CONFIG.queueCooldownMs;
+  }
+}
+
+async function refreshExternalConfig(isStartup = false) {
+  let stat;
+  try {
+    stat = await fs.stat(EXTERNAL_CONFIG_PATH);
+  } catch (err) {
+    if (err?.code === 'ENOENT') {
+      if (configSourceState !== 'default') {
+        CONFIG = { ...DEFAULT_CONFIG };
+        WEBP_TUNING = { ...DEFAULT_WEBP_TUNING };
+        PROFILES = cloneProfiles(DEFAULT_PROFILES);
+        if (typeof processingQueue !== 'undefined') {
+          processingQueue.concurrency = CONFIG.maxConcurrentJobs;
+        }
+        if (typeof sendQueue !== 'undefined') {
+          sendQueue.cooldownMs = CONFIG.queueCooldownMs;
+        }
+        lastConfigMtimeMs = null;
+        configSourceState = 'default';
+        logLine('INFO', '[CONFIG] bot.config.js no existe; usando valores integrados de index.js.');
+      }
+      return;
+    }
+    logLine('WARN', `[CONFIG WARN] No se pudo leer bot.config.js: ${err?.message || err}`);
+    return;
+  }
+
+  if (lastConfigMtimeMs === stat.mtimeMs) {
+    return;
+  }
+
+  try {
+    // Query con mtime evita caché de módulos ESM y permite editar bot.config.js sin reiniciar
+    const fileUrl = `${pathToFileURL(EXTERNAL_CONFIG_PATH).href}?t=${stat.mtimeMs}`;
+    const mod = await import(fileUrl);
+    const loaded = mod.default ?? mod;
+    applyExternalSettings(loaded);
+    lastConfigMtimeMs = stat.mtimeMs;
+    const action = isStartup || configSourceState !== 'external' ? 'cargado' : 'recargado en vivo';
+    configSourceState = 'external';
+    logLine(
+      'INFO',
+      `[CONFIG] bot.config.js ${action} (WebP objetivo ${(CONFIG.maxWebpBytes / 1024).toFixed(0)} KB | tope ${(CONFIG.webpHardLimitBytes / 1024).toFixed(0)} KB | Audio ${(CONFIG.maxAudioBytes / 1024).toFixed(0)} KB)`
+    );
+  } catch (err) {
+    lastConfigMtimeMs = stat.mtimeMs;
+    logLine(
+      'WARN',
+      `[CONFIG WARN] Error de sintaxis o carga en bot.config.js (${err?.message || err}). Manteniendo última configuración válida.`
+    );
+  }
+}
+
+const POSITIONS = {
+  1: { mode: 'crop', yFactor: 0.5, posLabel: 'centro' },
+  2: { mode: 'full', posLabel: 'completo' },
+  3: { mode: 'crop', yFactor: 0.25, posLabel: 'medio-arriba' },
+  4: { mode: 'crop', yFactor: 0, posLabel: 'arriba' },
+  5: { mode: 'crop', yFactor: 0.75, posLabel: 'medio-abajo' },
+  6: { mode: 'crop', yFactor: 1, posLabel: 'abajo' },
+};
+
+function buildPositionedCommands(prefix, extraSpec, labelPrefix, includeBase = false) {
+  const map = {};
+  if (includeBase) {
+    map[`/${prefix}`] = {
+      ...POSITIONS[1],
+      ...extraSpec,
+      label: `${labelPrefix} ${POSITIONS[1].posLabel}`,
+    };
+  }
+  for (const [num, pos] of Object.entries(POSITIONS)) {
+    map[`/${prefix}${num}`] = {
+      ...pos,
+      ...extraSpec,
+      label: `${labelPrefix} ${pos.posLabel}`,
+    };
+  }
+  return map;
+}
+
+// /s1–/s6: stickers con audio (altos FPS con rescate automático < 1 MiB)
+const COMMANDS = buildPositionedCommands('s', {}, 'cuadrado');
+COMMANDS['/s2'].label = 'completo';
+
+// /largo1–/largo6, /medio1–/medio6 y /nitido1–/nitido6: compresión extrema (< 1 MiB) para videos largos
+const LONG_STICKER_COMMANDS = {
+  ...buildPositionedCommands('largo', { strategy: 'fluid' }, 'largo fluido', true),
+  ...buildPositionedCommands('medio', { strategy: 'medium' }, 'medio', true),
+  ...buildPositionedCommands('nitido', { strategy: 'sharp' }, 'largo nítido', true),
+  ...buildPositionedCommands('nítido', { strategy: 'sharp' }, 'largo nítido', true),
+};
+
+// /fijo y /fijo1–/fijo6: sticker estático 512×512 con audio completo o música larga
+const STATIC_STICKER_COMMANDS = buildPositionedCommands('fijo', { strategy: 'static' }, 'estático', true);
+
+// /r1–/r5: recorte cuadrado en formato original (no sticker)
+const CROP_COMMANDS = {
+  '/r1': { yFactor: 0.5, label: 'recorte cuadrado centro' },
+  '/r2': { yFactor: 0.25, label: 'recorte cuadrado medio-arriba' },
+  '/r3': { yFactor: 0, label: 'recorte cuadrado arriba' },
+  '/r4': { yFactor: 0.75, label: 'recorte cuadrado medio-abajo' },
+  '/r5': { yFactor: 1, label: 'recorte cuadrado abajo' },
+};
+
+// /borde y /sinborde: quita bordes blancos/transparentes y devuelve sticker 512×512
+const BORDER_COMMANDS = {
+  '/borde': { label: 'sin bordes' },
+  '/sinborde': { label: 'sin bordes' },
+};
+
+function buildHelpText({ isSelf = false } = {}) {
+  const prefixes = CONFIG.commandPrefixes?.length ? CONFIG.commandPrefixes : DEFAULT_CONFIG.commandPrefixes;
+  const p = prefixes[0] || '/';
+  const lines = [
+    '*Comandos del bot*',
+    `Prefijos: ${prefixes.join('  ')}`,
+    '',
+    '*🔊 Stickers con audio* (responde a un video, o imagen + audio)',
+    `• *${p}s1*–*${p}s6* — rápido, altos FPS`,
+    `• *${p}largo* · *${p}medio* · *${p}nitido* — videos largos (< 1 MB)`,
+    `• *${p}loop* — bucle corto + audio completo (ej: *${p}loop 10 0:45*)`,
+    `• *${p}fijo* — imagen fija + audio largo (imagen sola = guarda portada)`,
+    '  Posiciones: 1 centro · 2 completo · 3-6 encuadres',
+    '',
+    '*📥 TikTok y descargas*',
+    `• *${p}tktk enlace* — TikTok a sticker con audio`,
+    `• *${p}dl enlace* — video HD sin marca (TikTok, X, YouTube, IG, FB, Reddit, Pinterest)`,
+    '',
+    '*✂️ Recorte y bordes*',
+    `• *${p}r1*–*${p}r5* — recorte cuadrado (imagen, video, GIF o sticker)`,
+    `• *${p}borde* — quita bordes blancos de stickers o imágenes`,
+    '',
+    '*ℹ️ Utilidad*',
+    `• *${p}help* — esta lista · *${p}id* — ID del chat`,
+  ];
+  if (isSelf) {
+    lines.push('', '• *|permiso-on* / *|permiso-off* — activa o desactiva el bot en un grupo');
+  }
+  return lines.join('\n');
+}
+
+const LOG_FILE = path.resolve('./bot.log');
+const LOG_RETENTION_MS = 24 * 60 * 60 * 1000;
+const LOG_MAX_BYTES = 200 * 1024;
+const ERROR_THROTTLE_MS = 60 * 1000;
+
+const lastLoggedAt = new Map();
+
+async function pruneOldLogs() {
+  try {
+    const raw = await fs.readFile(LOG_FILE, 'utf8');
+    const cutoff = Date.now() - LOG_RETENTION_MS;
+    const kept = raw.split('\n').filter((line) => {
+      if (!line) return false;
+      const match = line.match(/^\[(\d{4}-\d{2}-\d{2}T[^\]]+)\]/);
+      if (!match) return true;
+      const ts = Date.parse(match[1]);
+      return Number.isNaN(ts) || ts >= cutoff;
+    });
+    let output = kept.length ? `${kept.join('\n')}\n` : '';
+    if (Buffer.byteLength(output, 'utf8') > LOG_MAX_BYTES) {
+      output = output.slice(-LOG_MAX_BYTES);
+      const firstNl = output.indexOf('\n');
+      if (firstNl !== -1) output = output.slice(firstNl + 1);
+    }
+    await fs.writeFile(LOG_FILE, output, 'utf8');
+  } catch (err) {
+    if (err?.code !== 'ENOENT') {
+      console.error('[LOG PRUNE ERROR]', err?.message || err);
+    }
+  }
+}
+
+function logLine(level, ...args) {
+  const message = args.join(' ');
+  const line = `[${new Date().toISOString()}] [${level}] ${message}`;
+  if (level === 'ERR') console.error(line);
+  else console.log(line);
+  fs.appendFile(LOG_FILE, `${line}\n`).catch(() => {});
+}
+
+function logThrottled(level, key, ...args) {
+  const now = Date.now();
+  const prev = lastLoggedAt.get(key) || 0;
+  if (now - prev < ERROR_THROTTLE_MS) return;
+  lastLoggedAt.set(key, now);
+  logLine(level, ...args);
+}
+
+const baileysLogStream = {
+  write(chunk) {
+    try {
+      const obj = JSON.parse(chunk);
+      const msg = obj.msg || obj.err?.message || 'Baileys error';
+      const detail = obj.err?.message || obj.error?.message || (typeof obj.error === 'string' ? obj.error : '');
+      const sender = obj.sender || obj.key?.remoteJid || '';
+      const extra = [detail, sender].filter(Boolean).join(' | ');
+      const full = extra ? `${msg} (${extra})` : msg;
+      const key = `baileys:${String(msg).slice(0, 40)}:${String(detail).slice(0, 40)}`;
+      logThrottled('ERR', key, `[BAILEYS] ${full}`);
+    } catch {
+      const text = String(chunk).trim();
+      if (text) logThrottled('ERR', `baileys:${text.slice(0, 60)}`, `[BAILEYS] ${text}`);
+    }
+  },
+};
+
+const logger = pino({ level: 'error' }, baileysLogStream);
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+const randomBetween = (min, max) => min + Math.floor(Math.random() * (max - min + 1));
+
+// Rechaza si la promesa no termina a tiempo (la operación de fondo se abandona y la cola sigue)
+function withTimeout(promise, ms, label = 'operación') {
+  if (!ms || ms <= 0) return promise;
+  let timer;
+  const timeout = new Promise((_, reject) => {
+    timer = setTimeout(() => reject(new Error(`TIMEOUT: ${label} superó ${Math.round(ms / 1000)}s`)), ms);
+  });
+  return Promise.race([promise, timeout]).finally(() => clearTimeout(timer));
+}
+
+// Etiqueta corta por mensaje para emparejar [COLA] con [OK]/[ERR] en el log
+function jobTag(msg) {
+  return String(msg?.key?.id || '').slice(-6) || '------';
+}
+
+// Tiempo desde que el usuario envió el mensaje y desde que empezó el proceso
+function formatJobTiming(msg, startedAt) {
+  const processSec = ((Date.now() - startedAt) / 1000).toFixed(1);
+  const sentTs = Number(msg?.messageTimestamp?.toNumber?.() ?? msg?.messageTimestamp);
+  const totalSec = Number.isFinite(sentTs) && sentTs > 0 ? Math.max(0, Date.now() / 1000 - sentTs).toFixed(1) : '?';
+  return `⏱ proceso ${processSec}s · total ${totalSec}s`;
+}
+
+const botSentIds = new Set();
+function trackSentMessageId(id) {
+  if (!id) return;
+  botSentIds.add(id);
+  if (botSentIds.size > 300) {
+    const oldest = botSentIds.values().next().value;
+    botSentIds.delete(oldest);
+  }
+}
+
+class SequentialQueue {
+  constructor(cooldownMs = CONFIG.queueCooldownMs, { label = 'cola', getTaskTimeoutMs = null } = {}) {
+    this.items = [];
+    this.running = false;
+    this.cooldownMs = cooldownMs;
+    this.label = label;
+    this.getTaskTimeoutMs = getTaskTimeoutMs;
+  }
+
+  get size() {
+    return this.items.length;
+  }
+
+  enqueue(task) {
+    return new Promise((resolve, reject) => {
+      this.items.push(async () => {
+        try {
+          // Límite por tarea: una tarea colgada no bloquea la cola para todos
+          const result = await withTimeout(task(), this.getTaskTimeoutMs?.() || 0, this.label);
+          resolve(result);
+        } catch (err) {
+          reject(err);
+        }
+      });
+      if (!this.running) {
+        this.processNext();
+      }
+    });
+  }
+
+  async processNext() {
+    if (this.items.length === 0) {
+      this.running = false;
+      return;
+    }
+
+    this.running = true;
+    const task = this.items.shift();
+
+    try {
+      await task();
+    } catch (err) {
+      console.error('[QUEUE ERROR]', err?.message || err);
+    }
+
+    if (this.items.length > 0 && this.cooldownMs > 0) {
+      await sleep(randomBetween(this.cooldownMs, this.cooldownMs + 1000));
+    }
+
+    this.processNext();
+  }
+}
+
+class ConcurrentQueue {
+  constructor(concurrency = CONFIG.maxConcurrentJobs) {
+    this.items = [];
+    this._concurrency = Math.max(1, Math.min(8, Math.round(concurrency)));
+    this.activeCount = 0;
+  }
+
+  get concurrency() {
+    return this._concurrency;
+  }
+
+  set concurrency(value) {
+    const next = Math.max(1, Math.min(8, Math.round(value)));
+    this._concurrency = next;
+    // Si subimos el límite en vivo, dispara el procesamiento de tareas pendientes inmediatamente
+    this._drain();
+  }
+
+  get pendingCount() {
+    return this.items.length;
+  }
+
+  get size() {
+    return this.items.length;
+  }
+
+  _drain() {
+    while (this.activeCount < this._concurrency && this.items.length > 0) {
+      const task = this.items.shift();
+      this.activeCount += 1;
+      (async () => {
+        try {
+          await task();
+        } catch (err) {
+          console.error('[CONCURRENT QUEUE ERROR]', err?.message || err);
+        } finally {
+          this.activeCount -= 1;
+          this._drain();
+        }
+      })();
+    }
+  }
+
+  enqueue(task) {
+    return new Promise((resolve, reject) => {
+      this.items.push(async () => {
+        try {
+          const result = await task();
+          resolve(result);
+        } catch (err) {
+          reject(err);
+        }
+      });
+      this._drain();
+    });
+  }
+}
+
+const processingQueue = new ConcurrentQueue(CONFIG.maxConcurrentJobs);
+const sendQueue = new SequentialQueue(CONFIG.queueCooldownMs, {
+  label: 'envío',
+  getTaskTimeoutMs: () => CONFIG.mediaUploadTimeoutMs + 30_000,
+});
+const ackQueue = new SequentialQueue(0, {
+  label: 'confirmación',
+  // Cubre la espera "humana" + metadatos del grupo + el envío
+  getTaskTimeoutMs: () => CONFIG.networkOpTimeoutMs * 2
+    + Math.max(CONFIG.ackMaxDelayMs, CONFIG.minReplyDelayMs + CONFIG.extraRandomDelayMs),
+});
+
+// Contador de trabajos de procesamiento activos por chat (jid),
+// para enviar 'paused' solo cuando no quede ningún trabajo activo para ese chat.
+const activeJobsByChat = new Map();
+
+function verifyAudioStickerProtoSupport() {
+  try {
+    const testObj = {
+      audioStickerMessage: {
+        message: {
+          stickerMessage: {
+            mimetype: 'image/webp',
+            audioMessage: {
+              mimetype: 'audio/ogg; codecs=opus',
+              seconds: 5,
+            },
+          },
+        },
+      },
+    };
+    const encoded = proto.Message.encode(proto.Message.fromObject(testObj)).finish();
+    const decoded = proto.Message.decode(encoded);
+    const ok = Boolean(decoded.audioStickerMessage?.message?.stickerMessage?.audioMessage);
+    if (ok) {
+      console.log('[OK] WAProto soporta audioStickerMessage (134) y stickerMessage.audioMessage (26).');
+    } else {
+      console.warn('[AVISO] WAProto no conservó los campos de audioStickerMessage.');
+    }
+  } catch (err) {
+    console.warn('[AVISO] No se pudo verificar WAProto:', err.message);
+  }
+}
+
+class BoundedTTLCache {
+  constructor(maxEntries = 100, ttlMs = 60_000) {
+    this.maxEntries = maxEntries;
+    this.ttlMs = ttlMs;
+    this.store = new Map();
+  }
+
+  _pruneExpired(now = Date.now()) {
+    for (const [k, entry] of this.store.entries()) {
+      if (entry.expiresAt <= now) {
+        this.store.delete(k);
+      }
+    }
+  }
+
+  get(key) {
+    const entry = this.store.get(key);
+    if (!entry) return undefined;
+    if (entry.expiresAt <= Date.now()) {
+      this.store.delete(key);
+      return undefined;
+    }
+    return entry.value;
+  }
+
+  has(key) {
+    return this.get(key) !== undefined;
+  }
+
+  set(key, value) {
+    const now = Date.now();
+    if (this.store.has(key)) {
+      this.store.delete(key);
+    } else if (this.store.size >= this.maxEntries) {
+      this._pruneExpired(now);
+      while (this.store.size >= this.maxEntries) {
+        const oldestKey = this.store.keys().next().value;
+        if (oldestKey === undefined) break;
+        this.store.delete(oldestKey);
+      }
+    }
+    this.store.set(key, { value, expiresAt: now + this.ttlMs });
+    return this;
+  }
+
+  del(key) {
+    return this.store.delete(key);
+  }
+
+  delete(key) {
+    return this.store.delete(key);
+  }
+
+  flushAll() {
+    this.store.clear();
+  }
+}
+
+const msgRetryCounterCache = new BoundedTTLCache(100, 60_000);
+const groupMetaCache = new BoundedTTLCache(15, 5 * 60_000);
+
+function isGroupJid(jid) {
+  return Boolean(jid && jid.endsWith('@g.us'));
+}
+
+function normalizeGroupJid(jid) {
+  return String(jid || '').trim().toLowerCase();
+}
+
+function normalizeUserJid(jid) {
+  if (!jid || typeof jid !== 'string') return '';
+  const trimmed = jid.trim().toLowerCase();
+  const atIdx = trimmed.indexOf('@');
+  if (atIdx === -1) return trimmed;
+  const userPart = trimmed.slice(0, atIdx).split(':')[0];
+  const domainPart = trimmed.slice(atIdx);
+  return `${userPart}${domainPart}`;
+}
+
+function extractPhoneFromJid(jid) {
+  const normalized = normalizeUserJid(jid);
+  if (!normalized.endsWith('@s.whatsapp.net')) return '';
+  return normalized.slice(0, normalized.indexOf('@')).replace(/\D/g, '');
+}
+
+// ---------- Permisos por grupo (|permiso-on / |permiso-off) ----------
+const ALLOWED_GROUPS_PATH = path.resolve('./allowed_groups.json');
+const dynamicAllowedGroups = new Set();
+let allowedGroupsWriteChain = Promise.resolve();
+
+// Solo con prefijo "|" literal (independiente de commandPrefixes)
+const PERMISSION_COMMANDS = {
+  '|permiso-on': 'on',
+  '|permiso-off': 'off',
+  '|permissions-off': 'off',
+};
+
+async function loadAllowedGroups() {
+  try {
+    const raw = await fs.readFile(ALLOWED_GROUPS_PATH, 'utf8');
+    const parsed = JSON.parse(raw);
+    dynamicAllowedGroups.clear();
+    if (Array.isArray(parsed)) {
+      for (const item of parsed) {
+        if (typeof item === 'string' && isGroupJid(item.trim().toLowerCase())) {
+          dynamicAllowedGroups.add(normalizeGroupJid(item));
+        }
+      }
+    }
+    logLine('INFO', `[PERMISOS] ${dynamicAllowedGroups.size} grupo(s) habilitado(s) cargados de allowed_groups.json.`);
+  } catch (err) {
+    if (err?.code !== 'ENOENT') {
+      logLine('WARN', `[PERMISOS WARN] No se pudo leer allowed_groups.json (${err?.message || err}). Se empieza sin grupos dinámicos.`);
+    }
+  }
+}
+
+function saveAllowedGroups() {
+  // Escritura atómica (archivo temporal + rename) y serializada para no corromper el JSON
+  allowedGroupsWriteChain = allowedGroupsWriteChain
+    .catch(() => {})
+    .then(async () => {
+      const tmpPath = `${ALLOWED_GROUPS_PATH}.tmp`;
+      const data = JSON.stringify([...dynamicAllowedGroups].sort(), null, 2);
+      await fs.writeFile(tmpPath, `${data}\n`, 'utf8');
+      await fs.rename(tmpPath, ALLOWED_GROUPS_PATH);
+    });
+  return allowedGroupsWriteChain;
+}
+
+function isGroupEnabled(jid) {
+  const norm = normalizeGroupJid(jid);
+  if (dynamicAllowedGroups.has(norm)) return true;
+  return CONFIG.allowedGroupJids.some((g) => normalizeGroupJid(g) === norm);
+}
+
+function getPermissionCommand(msg) {
+  const content = unwrapMessageContent(msg?.message);
+  const text = extractCommandText(content);
+  if (!text) return null;
+  const first = text.split(/\s+/)[0].toLowerCase();
+  return PERMISSION_COMMANDS[first] || null;
+}
+
+function shouldIgnoreJid(jid) {
+  if (!jid) return true;
+  if (jid === 'status@broadcast' || jid.endsWith('@broadcast') || jid.endsWith('@newsletter')) {
+    return true;
+  }
+  if (isGroupJid(jid)) {
+    // respondInGroupsOnlySelf = false apaga los grupos por completo.
+    // Si está en true, se reciben todos los grupos para poder leer |permiso-on;
+    // el filtro real se hace en isAllowedIncomingMessage.
+    if (!CONFIG.respondInGroupsOnlySelf) return true;
+  }
+  return false;
+}
+
+function isPrivateChat(jid) {
+  if (!jid) return false;
+  if (jid.endsWith('@g.us') || jid.endsWith('@broadcast') || jid.endsWith('@newsletter')) {
+    return false;
+  }
+  return jid.endsWith('@s.whatsapp.net') || jid.endsWith('@lid');
+}
+
+async function isPrivateOwnerOrSelf(sock, remoteJid) {
+  const normRemote = normalizeUserJid(remoteJid);
+  if (!normRemote) return false;
+
+  const allowedPhones = new Set(
+    [CONFIG.ownerNumber, CONFIG.botNumber, extractPhoneFromJid(sock?.user?.id)]
+      .map((n) => String(n || '').replace(/\D/g, ''))
+      .filter(Boolean)
+  );
+
+  const allowedLids = new Set(
+    [...CONFIG.ownerLids, ...CONFIG.selfLids, sock?.user?.lid]
+      .map(normalizeUserJid)
+      .filter(Boolean)
+  );
+
+  if (normRemote.endsWith('@s.whatsapp.net')) {
+    return allowedPhones.has(extractPhoneFromJid(normRemote));
+  }
+
+  if (normRemote.endsWith('@lid')) {
+    if (allowedLids.has(normRemote)) return true;
+    try {
+      const resolvedPn = await sock?.signalRepository?.lidMapping?.getPNForLID?.(remoteJid);
+      if (resolvedPn) {
+        const digits = String(resolvedPn).split('@')[0].split(':')[0].replace(/\D/g, '');
+        if (digits && allowedPhones.has(digits)) return true;
+      }
+    } catch {}
+  }
+
+  return false;
+}
+
+async function isAllowedIncomingMessage(sock, msg) {
+  const jid = msg?.key?.remoteJid;
+  if (!jid) return { allowed: false, isGroup: false, jid: '' };
+
+  if (isGroupJid(jid)) {
+    if (!CONFIG.respondInGroupsOnlySelf) return { allowed: false, isGroup: true, jid };
+
+    const permissionCommand = getPermissionCommand(msg);
+    if (permissionCommand) {
+      // Solo la propia cuenta del bot puede cambiar permisos; los demás se ignoran en silencio
+      return msg.key?.fromMe === true
+        ? { allowed: true, isGroup: true, jid, permissionCommand }
+        : { allowed: false, isGroup: true, jid };
+    }
+
+    // Grupo habilitado: responde a todos los miembros (incluido fromMe). Si no, ignora a todos.
+    return { allowed: isGroupEnabled(jid), isGroup: true, jid };
+  }
+
+  if (isPrivateChat(jid)) {
+    if (!CONFIG.privateOnlyOwnerAndSelf) {
+      return { allowed: true, isGroup: false, jid };
+    }
+    const ok = await isPrivateOwnerOrSelf(sock, jid);
+    return { allowed: ok, isGroup: false, jid };
+  }
+
+  return { allowed: false, isGroup: false, jid };
+}
+
+async function warmGroupMetadata(sock, jid) {
+  if (!sock || !isGroupJid(jid)) return null;
+  const key = normalizeGroupJid(jid);
+  const cached = groupMetaCache.get(key);
+  if (cached) return cached;
+  try {
+    const meta = await withTimeout(sock.groupMetadata(jid), CONFIG.networkOpTimeoutMs, 'metadatos del grupo');
+    if (meta) {
+      groupMetaCache.set(key, meta);
+      return meta;
+    }
+  } catch {}
+  return null;
+}
+
+async function markMessageReadIfPrivate(sock, msg) {
+  if (!sock || !msg?.key) return;
+  if (msg.key.fromMe || isGroupJid(msg.key.remoteJid)) return;
+  await sock.readMessages([msg.key]).catch(() => {});
+}
+
+async function pruneIgnoredGroupSenderKeys() {
+  if (!CONFIG.cleanIgnoredGroupKeys) return;
+  // Con grupos activos cualquier grupo puede habilitarse luego con |permiso-on,
+  // así que no se borran sus sender-key (evita errores de descifrado). Solo se limpia
+  // cuando los grupos están apagados por completo (respondInGroupsOnlySelf: false).
+  if (CONFIG.respondInGroupsOnlySelf) return;
+
+  let entries;
+  try {
+    entries = await fs.readdir(CONFIG.authDir);
+  } catch {
+    return;
+  }
+
+  let removed = 0;
+  for (const name of entries) {
+    const match = name.match(/^sender-key-(.+@g\.us)--/);
+    if (!match) continue;
+    try {
+      await fs.unlink(path.join(CONFIG.authDir, name));
+      removed += 1;
+    } catch {}
+  }
+
+  if (removed > 0) {
+    logLine('INFO', `[AUTH] Limpiados ${removed} archivos sender-key de grupos ignorados.`);
+  }
+}
+
+function unwrapMessageContent(message) {
+  if (!message) return null;
+  if (message.deviceSentMessage?.message) return unwrapMessageContent(message.deviceSentMessage.message);
+  if (message.ephemeralMessage?.message) return unwrapMessageContent(message.ephemeralMessage.message);
+  if (message.viewOnceMessage?.message) return unwrapMessageContent(message.viewOnceMessage.message);
+  if (message.viewOnceMessageV2?.message) return unwrapMessageContent(message.viewOnceMessageV2.message);
+  if (message.viewOnceMessageV2Extension?.message) {
+    return unwrapMessageContent(message.viewOnceMessageV2Extension.message);
+  }
+  if (message.editedMessage?.message) return unwrapMessageContent(message.editedMessage.message);
+  if (message.protocolMessage?.editedMessage) {
+    return unwrapMessageContent(message.protocolMessage.editedMessage);
+  }
+  if (message.documentWithCaptionMessage?.message) {
+    return unwrapMessageContent(message.documentWithCaptionMessage.message);
+  }
+  return message;
+}
+
+function extractCommandText(content) {
+  if (!content) return '';
+  return (
+    content.conversation ||
+    content.extendedTextMessage?.text ||
+    content.imageMessage?.caption ||
+    content.videoMessage?.caption ||
+    ''
+  ).trim();
+}
+
+function getQuotedContext(content) {
+  const ctx =
+    content?.extendedTextMessage?.contextInfo ||
+    content?.imageMessage?.contextInfo ||
+    content?.videoMessage?.contextInfo ||
+    null;
+
+  if (!ctx?.quotedMessage) return null;
+  return {
+    stanzaId: ctx.stanzaId,
+    participant: ctx.participant,
+    quotedMessage: unwrapMessageContent(ctx.quotedMessage),
+  };
+}
+
+function buildQuotedKey(msg, quoted) {
+  if (!quoted?.stanzaId) return null;
+  return {
+    ...msg.key,
+    id: quoted.stanzaId,
+    ...(quoted.participant ? { participant: quoted.participant } : {}),
+  };
+}
+
+function parseTimestampToken(rawTok) {
+  if (!rawTok) return null;
+  const tok = rawTok.trim().toLowerCase();
+
+  const mmss = tok.match(/^(\d{1,2}):(\d{2})(?:\.(\d+))?$/);
+  if (mmss) {
+    const mins = Number.parseInt(mmss[1], 10);
+    const secs = Number.parseInt(mmss[2], 10);
+    const frac = mmss[3] ? Number.parseFloat(`0.${mmss[3]}`) : 0;
+    if (secs < 60) {
+      return { kind: 'timestamp', seconds: mins * 60 + secs + frac };
+    }
+    return null;
+  }
+
+  const numMatch = tok.match(/^(\d+(?:\.\d+)?)(s)?$/);
+  if (numMatch) {
+    const seconds = Number.parseFloat(numMatch[1]);
+    if (Number.isFinite(seconds) && seconds >= 0) {
+      return { kind: numMatch[2] ? 'seconds' : 'number', seconds };
+    }
+  }
+
+  return null;
+}
+
+function formatClockTime(totalSeconds) {
+  const rounded = Math.max(0, Math.floor(totalSeconds));
+  const mins = Math.floor(rounded / 60);
+  const secs = rounded % 60;
+  return mins > 0 ? `${mins}:${String(secs).padStart(2, '0')}` : `${secs}s`;
+}
+
+function clampLoopDuration(seconds) {
+  const rounded = Math.round(seconds * 10) / 10;
+  return Math.max(CONFIG.minLoopSeconds, Math.min(CONFIG.maxLoopSeconds, rounded));
+}
+
+function parseCommandPrefix(text, prefixes = CONFIG.commandPrefixes) {
+  if (typeof text !== 'string') return null;
+  const trimmed = text.trim();
+  if (!trimmed) return null;
+
+  const firstTokenRaw = trimmed.split(/\s+/)[0];
+  if (!firstTokenRaw) return null;
+
+  const list = Array.isArray(prefixes) && prefixes.length > 0
+    ? prefixes
+    : DEFAULT_CONFIG.commandPrefixes;
+
+  const sortedPrefixes = [...list]
+    .filter((p) => typeof p === 'string' && p.length > 0 && !/\s/.test(p))
+    .sort((a, b) => b.length - a.length);
+
+  for (const prefix of sortedPrefixes) {
+    if (firstTokenRaw.startsWith(prefix) && firstTokenRaw.length > prefix.length) {
+      const commandBody = firstTokenRaw.slice(prefix.length).toLowerCase();
+      return {
+        prefix,
+        rawCommand: firstTokenRaw.toLowerCase(),
+        normalizedCommand: `/${commandBody}`,
+      };
+    }
+  }
+
+  return null;
+}
+
+function parseLoopCommand(tokens) {
+  const firstToken = tokens[0]?.toLowerCase() || '';
+  const match = firstToken.match(/^\/loop([1-6])?$/);
+  if (!match) return null;
+
+  const posNum = match[1] ? Number.parseInt(match[1], 10) : 1;
+  const pos = POSITIONS[posNum] || POSITIONS[1];
+
+  let loopSeconds = null;
+  let loopStart = null;
+
+  for (const rawTok of tokens.slice(1)) {
+    const parsed = parseTimestampToken(rawTok);
+    if (!parsed) continue;
+    if (parsed.kind === 'timestamp') {
+      if (loopStart === null) loopStart = parsed.seconds;
+    } else if (loopSeconds === null) {
+      loopSeconds = clampLoopDuration(parsed.seconds);
+    } else if (loopStart === null) {
+      loopStart = parsed.seconds;
+    }
+  }
+
+  const finalDuration = loopSeconds ?? CONFIG.defaultLoopSeconds;
+  const finalStart = loopStart ?? 0;
+  const timingLabel = finalStart > 0
+    ? `${finalDuration}s desde ${formatClockTime(finalStart)}`
+    : `${finalDuration}s`;
+
+  return {
+    commandName: firstToken,
+    commandSpec: {
+      ...pos,
+      strategy: 'loop',
+      loopSeconds: finalDuration,
+      loopStart: finalStart,
+      label: `loop ${timingLabel} ${pos.posLabel}`,
+    },
+  };
+}
+
+const SUPPORTED_VIDEO_DOMAINS = {
+  tiktok: ['tiktok.com', 'vm.tiktok.com', 'vt.tiktok.com', 'www.tiktok.com', 'm.tiktok.com'],
+  x: ['x.com', 'twitter.com', 'fxtwitter.com', 'vxtwitter.com'],
+  youtube: ['youtube.com', 'm.youtube.com', 'youtu.be'],
+  instagram: ['instagram.com', 'instagr.am'],
+  facebook: ['facebook.com', 'm.facebook.com', 'fb.watch'],
+  reddit: ['reddit.com', 'old.reddit.com', 'v.redd.it'],
+  pinterest: ['pinterest.com', 'pin.it'],
+};
+
+const PLATFORM_DISPLAY_NAMES = {
+  tiktok: 'TikTok',
+  x: 'X',
+  youtube: 'YouTube',
+  instagram: 'Instagram',
+  facebook: 'Facebook',
+  reddit: 'Reddit',
+  pinterest: 'Pinterest',
+};
+
+function hostMatches(hostname, domain) {
+  return hostname === domain || hostname.endsWith(`.${domain}`);
+}
+
+function platformForHostname(hostname) {
+  for (const [platform, domains] of Object.entries(SUPPORTED_VIDEO_DOMAINS)) {
+    if (domains.some((d) => hostMatches(hostname, d))) {
+      return platform;
+    }
+  }
+  return null;
+}
+
+function cleanTrailingPunctuation(candidate) {
+  return candidate.replace(/[.,;:!?)\]}">]+$/, '');
+}
+
+function extractSupportedVideoUrl(text) {
+  if (!text) return null;
+  const candidates = text.match(/https?:\/\/[^\s<>"'()]+/gi);
+  if (!candidates) return null;
+  for (const raw of candidates) {
+    const candidate = cleanTrailingPunctuation(raw);
+    try {
+      const parsed = new URL(candidate);
+      if (!/^https?:$/.test(parsed.protocol)) continue;
+      const platform = platformForHostname(parsed.hostname);
+      if (!platform) continue;
+      return {
+        url: parsed.toString(),
+        platform: PLATFORM_DISPLAY_NAMES[platform] || platform,
+      };
+    } catch {
+      continue;
+    }
+  }
+  return null;
+}
+
+function extractTikTokUrl(text) {
+  if (!text) return null;
+  const match = text.match(/https?:\/\/(?:[\w-]+\.)*tiktok\.com\/[^\s<>"]+/i);
+  if (!match) return null;
+  const candidate = match[0].replace(/[),.;!?]+$/, '');
+  try {
+    const parsed = new URL(candidate);
+    if (!/^https?:$/.test(parsed.protocol)) return null;
+    if (!/(^|\.)tiktok\.com$/i.test(parsed.hostname)) return null;
+    return parsed.toString();
+  } catch {
+    return null;
+  }
+}
+
+function parseTikTokCommand(msg, content, text, tokens) {
+  const firstToken = tokens[0]?.toLowerCase() || '';
+  const match = firstToken.match(/^\/tktk([1-6])?$/);
+  if (!match) return null;
+
+  let posNum = match[1] ? Number.parseInt(match[1], 10) : 1;
+  let posExplicit = Boolean(match[1]);
+  let strategy = 'fluid';
+  let loopSeconds = null;
+  let loopStart = 0;
+
+  for (const rawTok of tokens.slice(1)) {
+    const tok = rawTok.toLowerCase();
+    if (/^https?:\/\//.test(tok)) continue;
+
+    if (tok === 'fijo' || tok === 'estatico' || tok === 'estático') {
+      strategy = 'static';
+      continue;
+    }
+    if (tok === 'nitido' || tok === 'nítido' || tok === 'n') {
+      strategy = 'sharp';
+      continue;
+    }
+    if (tok === 'medio') {
+      strategy = 'medium';
+      continue;
+    }
+    if (tok === 'largo' || tok === 'fluido') {
+      strategy = 'fluid';
+      continue;
+    }
+    if (tok === 'loop') {
+      strategy = 'loop';
+      continue;
+    }
+
+    const parsedTime = parseTimestampToken(tok);
+    if (parsedTime) {
+      if (parsedTime.kind === 'timestamp') {
+        loopStart = parsedTime.seconds;
+      } else if (parsedTime.kind === 'seconds') {
+        loopSeconds = clampLoopDuration(parsedTime.seconds);
+      } else if (/^[1-6]$/.test(tok) && (!posExplicit || strategy !== 'loop')) {
+        posNum = Number.parseInt(tok, 10);
+        posExplicit = true;
+      } else if (strategy === 'loop' && loopSeconds === null) {
+        loopSeconds = clampLoopDuration(parsedTime.seconds);
+      } else if (strategy === 'loop') {
+        loopStart = parsedTime.seconds;
+      }
+    }
+  }
+
+  let url = extractTikTokUrl(text);
+  if (!url) {
+    const quoted = getQuotedContext(content);
+    const quotedText = extractCommandText(quoted?.quotedMessage);
+    url = extractTikTokUrl(quotedText);
+  }
+
+  const pos = POSITIONS[posNum] || POSITIONS[1];
+  const finalLoopSeconds = loopSeconds ?? CONFIG.defaultLoopSeconds;
+  const strategyLabel = strategy === 'static'
+    ? 'estático'
+    : strategy === 'sharp'
+      ? 'nítido'
+      : strategy === 'medium'
+        ? 'medio'
+        : strategy === 'loop'
+          ? (loopStart > 0 ? `loop ${finalLoopSeconds}s desde ${formatClockTime(loopStart)}` : `loop ${finalLoopSeconds}s`)
+          : 'fluido';
+
+  return {
+    commandName: firstToken,
+    url,
+    commandSpec: {
+      ...pos,
+      strategy,
+      ...(strategy === 'loop' ? { loopSeconds: finalLoopSeconds, loopStart } : {}),
+      label: `TikTok ${strategyLabel} ${pos.posLabel}`,
+    },
+  };
+}
+
+async function runFfmpeg(args) {
+  await execFileAsync('ffmpeg', ['-hide_banner', '-loglevel', 'error', ...args], {
+    maxBuffer: 20 * 1024 * 1024,
+    // Mata FFmpeg si se queda colgado con un archivo raro
+    timeout: CONFIG.ffmpegTimeoutMs,
+    killSignal: 'SIGKILL',
+  });
+}
+
+function ffprobeAsync(args) {
+  return execFileAsync('ffprobe', args, { timeout: 30_000, killSignal: 'SIGKILL', maxBuffer: 10 * 1024 * 1024 });
+}
+
+async function hasAudioStream(filePath) {
+  try {
+    const { stdout } = await ffprobeAsync([
+      '-v', 'error',
+      '-select_streams', 'a:0',
+      '-show_entries', 'stream=codec_type',
+      '-of', 'default=noprint_wrappers=1:nokey=1',
+      filePath,
+    ]);
+    return stdout.trim().includes('audio');
+  } catch {
+    return false;
+  }
+}
+
+async function getMediaDuration(filePath) {
+  try {
+    const { stdout } = await ffprobeAsync([
+      '-v', 'error',
+      '-show_entries', 'format=duration',
+      '-of', 'default=noprint_wrappers=1:nokey=1',
+      filePath,
+    ]);
+    const parsed = Number.parseFloat(stdout.trim());
+    return Number.isFinite(parsed) && parsed > 0 ? parsed : 1;
+  } catch {
+    return 1;
+  }
+}
+
+async function getMediaDimensions(filePath) {
+  try {
+    const { stdout } = await ffprobeAsync([
+      '-v', 'error',
+      '-select_streams', 'v:0',
+      '-show_entries', 'stream=width,height',
+      '-of', 'csv=p=0:s=x',
+      filePath,
+    ]);
+    const [w, h] = stdout.trim().split('x').map((n) => Number.parseInt(n, 10));
+    if (Number.isFinite(w) && w > 0 && Number.isFinite(h) && h > 0) {
+      return { width: w, height: h };
+    }
+  } catch {}
+  return { width: undefined, height: undefined };
+}
+
+async function getVideoFps(filePath) {
+  try {
+    const { stdout } = await ffprobeAsync([
+      '-v', 'error',
+      '-select_streams', 'v:0',
+      '-show_entries', 'stream=avg_frame_rate,r_frame_rate',
+      '-of', 'default=noprint_wrappers=1:nokey=1',
+      filePath,
+    ]);
+    for (const line of stdout.trim().split('\n')) {
+      const trimmed = line.trim();
+      if (!trimmed || trimmed === '0/0') continue;
+      const [numStr, denStr = '1'] = trimmed.split('/');
+      const num = Number.parseFloat(numStr);
+      const den = Number.parseFloat(denStr);
+      if (Number.isFinite(num) && Number.isFinite(den) && den > 0) {
+        const fps = num / den;
+        if (fps > 0 && fps <= 240) return fps;
+      }
+    }
+  } catch {}
+  return 30;
+}
+
+async function probeVideoStreamInfo(filePath) {
+  try {
+    const [{ stdout }, stat] = await Promise.all([
+      ffprobeAsync([
+        '-v', 'error',
+        '-show_streams',
+        '-show_format',
+        '-of', 'json',
+        filePath,
+      ]),
+      fs.stat(filePath),
+    ]);
+    const data = JSON.parse(stdout || '{}');
+    const vStream = data.streams?.find((s) => s.codec_type === 'video');
+    const aStream = data.streams?.find((s) => s.codec_type === 'audio');
+
+    const width = Number.parseInt(vStream?.width, 10) || 0;
+    const height = Number.parseInt(vStream?.height, 10) || 0;
+    const parsedDuration = Number.parseFloat(data.format?.duration);
+    const duration = Number.isFinite(parsedDuration) && parsedDuration > 0 ? parsedDuration : 1;
+
+    const audioCodec = aStream?.codec_name?.toLowerCase() || null;
+    const rawAudioBr = Number.parseInt(aStream?.bit_rate, 10);
+    const audioBitrate = Number.isFinite(rawAudioBr) && rawAudioBr > 0 ? rawAudioBr : (aStream ? 96000 : 0);
+
+    const rawVideoBr = Number.parseInt(vStream?.bit_rate, 10);
+    const rawFormatBr = Number.parseInt(data.format?.bit_rate, 10);
+    const estTotalBr = Math.round((stat.size * 8) / duration);
+
+    let videoBitrate;
+    if (Number.isFinite(rawVideoBr) && rawVideoBr > 0) {
+      videoBitrate = rawVideoBr;
+    } else if (Number.isFinite(rawFormatBr) && rawFormatBr > audioBitrate) {
+      videoBitrate = rawFormatBr - audioBitrate;
+    } else if (estTotalBr > audioBitrate) {
+      videoBitrate = estTotalBr - audioBitrate;
+    }
+
+    return { width, height, duration, audioCodec, videoBitrate };
+  } catch {
+    return { width: 0, height: 0, duration: 1, audioCodec: null, videoBitrate: undefined };
+  }
+}
+
+async function fetchBufferWithTimeout(url, timeoutMs = CONFIG.tiktokTimeoutMs) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const res = await fetch(url, {
+      signal: controller.signal,
+      headers: {
+        'User-Agent': 'Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36',
+      },
+    });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const arrayBuf = await res.arrayBuffer();
+    return Buffer.from(arrayBuf);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+function resolveTikWmUrl(rawUrl) {
+  if (!rawUrl) return null;
+  if (/^https?:\/\//i.test(rawUrl)) return rawUrl;
+  return `https://www.tikwm.com${rawUrl.startsWith('/') ? '' : '/'}${rawUrl}`;
+}
+
+async function downloadTikTokWithYtDlp(url, jobDir) {
+  const outTemplate = path.join(jobDir, 'tiktok_ytdlp.%(ext)s');
+  await execFileAsync(
+    'yt-dlp',
+    [
+      '--no-playlist',
+      '--no-warnings',
+      '--max-filesize', CONFIG.tiktokMaxFilesize,
+      '-f', 'bv*[ext=mp4]+ba[ext=m4a]/b[ext=mp4]/b',
+      '--merge-output-format', 'mp4',
+      '-o', outTemplate,
+      url,
+    ],
+    { timeout: CONFIG.tiktokTimeoutMs, maxBuffer: 10 * 1024 * 1024 }
+  );
+
+  const entries = await fs.readdir(jobDir);
+  const videoFile = entries.find(
+    (name) => name.startsWith('tiktok_ytdlp.') && !name.endsWith('.part') && !name.endsWith('.ytdl')
+  );
+  if (!videoFile) {
+    throw new Error('yt-dlp no generó archivo de salida');
+  }
+  return { type: 'video', videoPath: path.join(jobDir, videoFile), via: 'yt-dlp' };
+}
+
+async function downloadTikTokWithTikWm(url, jobDir, { preferHd = false, rejectSlideshow = false } = {}) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 30_000);
+  let json;
+  try {
+    const body = new URLSearchParams({ url, hd: preferHd ? '1' : '0' });
+    const res = await fetch('https://www.tikwm.com/api/', {
+      method: 'POST',
+      signal: controller.signal,
+      headers: {
+        'Content-Type': 'application/x-www-form-urlencoded; charset=UTF-8',
+        'User-Agent': 'Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36',
+        Accept: 'application/json',
+      },
+      body: body.toString(),
+    });
+    if (!res.ok) throw new Error(`TikWM HTTP ${res.status}`);
+    json = await res.json();
+  } finally {
+    clearTimeout(timer);
+  }
+
+  if (!json || json.code !== 0 || !json.data) {
+    throw new Error(json?.msg || 'TikWM no devolvió datos del enlace');
+  }
+
+  const data = json.data;
+  if (Array.isArray(data.images) && data.images.length > 0 && data.music) {
+    if (rejectSlideshow) {
+      throw new Error('SLIDESHOW_NO_VIDEO');
+    }
+    const imgUrl = resolveTikWmUrl(data.images[0]);
+    const musicUrl = resolveTikWmUrl(data.music);
+    const [imgBuf, audioBuf] = await Promise.all([
+      fetchBufferWithTimeout(imgUrl),
+      fetchBufferWithTimeout(musicUrl),
+    ]);
+    const imagePath = path.join(jobDir, 'tiktok_slide.img');
+    const audioPath = path.join(jobDir, 'tiktok_slide.audio');
+    await Promise.all([
+      fs.writeFile(imagePath, imgBuf),
+      fs.writeFile(audioPath, audioBuf),
+    ]);
+    return { type: 'slideshow', imagePath, audioPath, via: 'tikwm' };
+  }
+
+  const videoUrl = resolveTikWmUrl(preferHd ? (data.hdplay || data.play || data.wmplay) : (data.play || data.hdplay || data.wmplay));
+  if (!videoUrl) {
+    throw new Error('No se encontró URL de video descargable en TikWM');
+  }
+
+  const videoBuf = await fetchBufferWithTimeout(videoUrl);
+  if (!videoBuf.length) throw new Error('Video descargado vacío');
+  const videoPath = path.join(jobDir, 'tiktok_api.mp4');
+  await fs.writeFile(videoPath, videoBuf);
+  return { type: 'video', videoPath, via: 'tikwm' };
+}
+
+async function downloadTikTokMedia(url, jobDir) {
+  try {
+    return await downloadTikTokWithYtDlp(url, jobDir);
+  } catch (ytErr) {
+    if (ytErr?.code !== 'ENOENT') {
+      logLine('WARN', `[TIKTOK yt-dlp fallback] ${ytErr?.message || ytErr}`);
+    }
+    return await downloadTikTokWithTikWm(url, jobDir);
+  }
+}
+
+async function downloadSocialVideo(url, platform, jobDir) {
+  const MAX = CONFIG.downloadMaxHeight;
+  const ytDlpArgs = [
+    '--no-playlist',
+    '--no-warnings',
+    '--max-filesize', CONFIG.downloadMaxFilesize,
+    '-f', `bv*[vcodec^=avc1][height<=${MAX}]+ba[acodec^=mp4a]/bv*[ext=mp4][height<=${MAX}]+ba[ext=m4a]/b[ext=mp4][height<=${MAX}]/b`,
+    '--merge-output-format', 'mp4',
+    '-o', path.join(jobDir, 'dl_video.%(ext)s'),
+    url,
+  ];
+
+  try {
+    await fs.access(CONFIG.downloadCookiesFile);
+    ytDlpArgs.splice(3, 0, '--cookies', CONFIG.downloadCookiesFile);
+  } catch {
+    // cookies opcional: si no existe, se ignora sin error
+  }
+
+  try {
+    await execFileAsync('yt-dlp', ytDlpArgs, {
+      timeout: CONFIG.downloadTimeoutMs,
+      maxBuffer: 10 * 1024 * 1024,
+    });
+
+    const entries = await fs.readdir(jobDir);
+    const videoFile = entries.find(
+      (name) => name.startsWith('dl_video.') && !name.endsWith('.part') && !name.endsWith('.ytdl')
+    );
+    if (!videoFile) {
+      throw new Error('yt-dlp no generó archivo de salida');
+    }
+    return { videoPath: path.join(jobDir, videoFile), via: 'yt-dlp' };
+  } catch (ytErr) {
+    if (platform === 'TikTok') {
+      if (ytErr?.code !== 'ENOENT') {
+        logLine('WARN', `[DL TikTok yt-dlp fallback] ${ytErr?.message || ytErr}`);
+      }
+      const res = await downloadTikTokWithTikWm(url, jobDir, { preferHd: true, rejectSlideshow: true });
+      return { videoPath: res.videoPath, via: res.via };
+    }
+    throw ytErr;
+  }
+}
+
+async function probeVideo(filePath) {
+  const { stdout } = await ffprobeAsync([
+    '-v', 'error',
+    '-select_streams', 'v:0',
+    '-show_entries', 'stream=codec_name,pix_fmt,width,height',
+    '-of', 'default=noprint_wrappers=1',
+    filePath,
+  ]);
+  const fields = {};
+  for (const line of stdout.trim().split('\n')) {
+    const [k, v] = line.split('=');
+    if (k && v !== undefined) fields[k.trim()] = v.trim();
+  }
+  const { stdout: durStdout } = await ffprobeAsync([
+    '-v', 'error',
+    '-show_entries', 'format=duration',
+    '-of', 'default=noprint_wrappers=1:nokey=1',
+    filePath,
+  ]);
+  const duration = Number.parseFloat(durStdout.trim()) || 1;
+  const { stdout: audStdout } = await ffprobeAsync([
+    '-v', 'error',
+    '-select_streams', 'a:0',
+    '-show_entries', 'stream=codec_name',
+    '-of', 'default=noprint_wrappers=1:nokey=1',
+    filePath,
+  ]);
+  const audioCodec = audStdout.trim() || null;
+  return {
+    videoCodec: fields.codec_name || null,
+    pixFmt: fields.pix_fmt || null,
+    width: Number.parseInt(fields.width, 10) || undefined,
+    height: Number.parseInt(fields.height, 10) || undefined,
+    duration,
+    audioCodec,
+  };
+}
+
+async function prepareVideoForWhatsApp(inputPath, jobDir) {
+  const stat = await fs.stat(inputPath);
+  const maxBytes = CONFIG.downloadMaxSendSizeMb * 1024 * 1024;
+  const info = await probeVideo(inputPath);
+  const { videoCodec, audioCodec, pixFmt, width, height, duration } = info;
+
+  const readyPath = path.join(jobDir, 'ready.mp4');
+
+  // Camino rápido: sin recodificar (0 pérdida)
+  if (
+    videoCodec === 'h264'
+    && pixFmt === 'yuv420p'
+    && (audioCodec === 'aac' || audioCodec === null)
+    && stat.size <= maxBytes
+  ) {
+    await runFfmpeg([
+      '-y', '-i', inputPath,
+      '-c', 'copy',
+      '-movflags', '+faststart',
+      readyPath,
+    ]);
+    const finalStat = await fs.stat(readyPath);
+    const buffer = await fs.readFile(readyPath);
+    const jpegThumbnail = await generateJpegThumbnail(readyPath, path.join(jobDir, 'thumb.jpg'));
+    return {
+      buffer,
+      mimetype: 'video/mp4',
+      width,
+      height,
+      duration,
+      jpegThumbnail,
+      size: finalStat.size,
+    };
+  }
+
+  // Camino compatible / compresión
+  const evenScale = 'scale=trunc(iw/2)*2:trunc(ih/2)*2:force_original_aspect_ratio=decrease,pad=ceil(iw/2)*2:ceil(ih/2)*2';
+  const vertical720 = "scale='if(gt(iw,ih),-2,min(720,iw))':'if(gt(iw,ih),min(720,ih),-2)',pad=ceil(iw/2)*2:ceil(ih/2)*2";
+
+  const ffmpegArgs = [
+    '-y', '-i', inputPath,
+    '-c:v', 'libx264', '-preset', 'fast', '-profile:v', 'main', '-level', '4.1',
+    '-pix_fmt', 'yuv420p',
+    '-c:a', 'aac', '-b:a', '128k',
+    '-movflags', '+faststart',
+    '-max_muxing_queue_size', '1024',
+  ];
+
+  if (stat.size > maxBytes) {
+    const audioBps = 128_000;
+    const targetTotalBps = (maxBytes * 8 * 0.90) / duration;
+    let targetVideoBps = targetTotalBps - audioBps;
+    const floorBps = 150_000;
+    if (targetVideoBps < floorBps) {
+      throw new Error('VIDEO_TOO_LONG_HEAVY');
+    }
+    ffmpegArgs.push('-vf', vertical720);
+    ffmpegArgs.push('-b:v', String(Math.floor(targetVideoBps)), '-maxrate', String(Math.floor(targetVideoBps)), '-bufsize', String(Math.floor(targetVideoBps * 2)));
+  } else {
+    ffmpegArgs.push('-vf', evenScale);
+    ffmpegArgs.push('-crf', '23');
+  }
+
+  ffmpegArgs.push(readyPath);
+  await runFfmpeg(ffmpegArgs);
+
+  const finalStat = await fs.stat(readyPath);
+  if (finalStat.size > maxBytes) {
+    throw new Error('VIDEO_TOO_LONG_HEAVY');
+  }
+
+  const finalDims = await getMediaDimensions(readyPath);
+  const buffer = await fs.readFile(readyPath);
+  const jpegThumbnail = await generateJpegThumbnail(readyPath, path.join(jobDir, 'thumb.jpg'));
+  return {
+    buffer,
+    mimetype: 'video/mp4',
+    width: finalDims.width ?? width,
+    height: finalDims.height ?? height,
+    duration,
+    jpegThumbnail,
+    size: finalStat.size,
+  };
+}
+
+async function handleVideoDownloadJob(msg, parsed, ackPromise = null) {
+  const startedAt = Date.now();
+  await refreshExternalConfig();
+  const cmdLabel = parsed.commandName || '/dl';
+  const sock = await waitForActiveSock();
+  if (!sock) {
+    logLine('WARN', `[DESCARTADO] Sin conexión activa para ${cmdLabel}`);
+    return;
+  }
+
+  const jid = msg.key.remoteJid;
+  const { url, platform } = parsed;
+
+  if (!ackPromise) {
+    await markMessageReadIfPrivate(sock, msg);
+  }
+
+  const targetDelay = randomBetween(
+    CONFIG.minReplyDelayMs,
+    CONFIG.minReplyDelayMs + CONFIG.extraRandomDelayMs
+  );
+  const delayPromise = sleep(targetDelay);
+
+  activeJobsByChat.set(jid, (activeJobsByChat.get(jid) || 0) + 1);
+
+  const jobDir = path.join(CONFIG.tempRoot, crypto.randomUUID());
+  await fs.mkdir(jobDir, { recursive: true });
+
+  try {
+    const { videoPath, via } = await downloadSocialVideo(url, platform, jobDir);
+    const prepared = await prepareVideoForWhatsApp(videoPath, jobDir);
+
+    await waitAfterAck(ackPromise, delayPromise);
+
+    const sendSock = (await waitForActiveSock()) || sock;
+    if (isGroupJid(jid)) {
+      await warmGroupMetadata(sendSock, jid).catch(() => {});
+    }
+    const sendOptions = { ...(CONFIG.quoteReply ? { quoted: msg } : {}), mediaUploadTimeoutMs: CONFIG.mediaUploadTimeoutMs };
+
+    const payload = {
+      video: prepared.buffer,
+      mimetype: 'video/mp4',
+      seconds: Math.max(1, Math.round(prepared.duration)),
+      ...(prepared.width ? { width: prepared.width } : {}),
+      ...(prepared.height ? { height: prepared.height } : {}),
+      ...(prepared.jpegThumbnail ? { jpegThumbnail: prepared.jpegThumbnail } : {}),
+      caption: `✅ Video descargado (${platform} · vía ${via})`,
+    };
+    await sendQueue.enqueue(async () => {
+      const sent = await sendSock.sendMessage(jid, payload, sendOptions);
+      trackSentMessageId(sent?.key?.id);
+    });
+
+    const durStr = Number.isFinite(prepared.duration) ? prepared.duration.toFixed(1) : '?';
+    const sizeStr = (prepared.size || 0) >= 1024 * 1024
+      ? `${((prepared.size || 0) / (1024 * 1024)).toFixed(1)} MB`
+      : `${((prepared.size || 0) / 1024).toFixed(0)} KB`;
+    logLine(
+      'INFO',
+      `[OK] [${jobTag(msg)}] ${cmdLabel} (${platform} · ${via}) -> ${jid} | ${prepared.width || '?'}x${prepared.height || '?'} | ${durStr}s | ${sizeStr} | ${formatJobTiming(msg, startedAt)}`
+    );
+  } catch (err) {
+    const message = err.message || String(err);
+    let userMsg;
+    if (message === 'SLIDESHOW_NO_VIDEO') {
+      userMsg = 'Este enlace de TikTok parece ser un carrusel de fotos sin video. No se puede descargar como video.';
+    } else if (message === 'VIDEO_TOO_LONG_HEAVY') {
+      userMsg = `El video es demasiado largo o pesado para enviarse por WhatsApp (supera el límite de ${CONFIG.downloadMaxSendSizeMb} MB).`;
+    } else if (/private|restrict|login|cookies|sign in/i.test(message)) {
+      userMsg = 'No se pudo acceder a ese video (puede ser privado o requerir sesión).';
+    } else {
+      userMsg = 'No se pudo descargar el video. Intenta con otro enlace.';
+    }
+    await waitAfterAck(ackPromise, delayPromise);
+    const replySock = activeSock || sock;
+    await sendQueue.enqueue(async () => {
+      const sent = await replySock.sendMessage(jid, { text: userMsg }, { quoted: msg }).catch(() => null);
+      trackSentMessageId(sent?.key?.id);
+    });
+    logLine('ERR', `[DL ERROR] [${jobTag(msg)}] ${platform}: ${message}`);
+  } finally {
+    const current = activeJobsByChat.get(jid) || 1;
+    const next = current - 1;
+    if (next <= 0) {
+      activeJobsByChat.delete(jid);
+      await (activeSock || sock).sendPresenceUpdate('paused', jid).catch(() => {});
+    } else {
+      activeJobsByChat.set(jid, next);
+    }
+    await fs.rm(jobDir, { recursive: true, force: true }).catch(() => {});
+  }
+}
+
+async function generateJpegThumbnail(inputPath, thumbPath) {
+  try {
+    await runFfmpeg([
+      '-y',
+      '-i', inputPath,
+      '-vf', 'scale=192:192:force_original_aspect_ratio=decrease',
+      '-frames:v', '1',
+      '-c:v', 'mjpeg',
+      '-q:v', '8',
+      thumbPath,
+    ]);
+    return await fs.readFile(thumbPath);
+  } catch {
+    return undefined;
+  }
+}
+
+async function cropImageMedia(inputPath, jobDir, commandSpec, inputMimetype) {
+  const isPng = (inputMimetype || '').toLowerCase().includes('png');
+  const outputPath = path.join(jobDir, isPng ? 'cropped.png' : 'cropped.jpg');
+  const mimetype = isPng ? 'image/png' : 'image/jpeg';
+  const vf = `crop=min(iw\\,ih):min(iw\\,ih):(iw-ow)/2:(ih-oh)*${commandSpec.yFactor},setsar=1`;
+
+  await runFfmpeg([
+    '-y',
+    '-i', inputPath,
+    '-vf', vf,
+    '-frames:v', '1',
+    ...(isPng ? ['-c:v', 'png'] : ['-c:v', 'mjpeg', '-q:v', '2']),
+    outputPath,
+  ]);
+
+  const [buffer, { width, height }, jpegThumbnail] = await Promise.all([
+    fs.readFile(outputPath),
+    getMediaDimensions(outputPath),
+    generateJpegThumbnail(outputPath, path.join(jobDir, 'thumb.jpg')),
+  ]);
+
+  return { buffer, mimetype, width, height, jpegThumbnail };
+}
+
+async function cropVideoMedia(inputPath, jobDir, commandSpec) {
+  const outputPath = path.join(jobDir, 'cropped.mp4');
+  // floor(.../2)*2 garantiza dimensiones pares requeridas por H.264 yuv420p sin reescalar
+  const vf = `crop=floor(min(iw\\,ih)/2)*2:floor(min(iw\\,ih)/2)*2:(iw-ow)/2:(ih-oh)*${commandSpec.yFactor},setsar=1`;
+
+  const info = await probeVideoStreamInfo(inputPath);
+  const rateArgs = [];
+  if (info.videoBitrate) {
+    const areaRatio = info.width > 0 && info.height > 0
+      ? Math.min(info.width, info.height) / Math.max(info.width, info.height)
+      : 1;
+    const maxRate = Math.max(150_000, Math.round(info.videoBitrate * Math.min(1, areaRatio * 1.15)));
+    const bufSize = Math.round(maxRate * 2);
+    rateArgs.push('-maxrate', String(maxRate), '-bufsize', String(bufSize));
+  }
+
+  const copyAudio = info.audioCodec === 'aac' || info.audioCodec === 'mp3';
+  const audioArgs = copyAudio ? ['-c:a', 'copy'] : ['-c:a', 'aac', '-b:a', '128k'];
+
+  await runFfmpeg([
+    '-y',
+    '-i', inputPath,
+    '-vf', vf,
+    '-map', '0:v:0',
+    '-map', '0:a:0?',
+    '-c:v', 'libx264',
+    '-preset', 'veryfast',
+    '-crf', '23',
+    ...rateArgs,
+    '-profile:v', 'main',
+    '-level', '4.0',
+    '-pix_fmt', 'yuv420p',
+    '-movflags', '+faststart',
+    '-max_muxing_queue_size', '1024',
+    ...audioArgs,
+    outputPath,
+  ]);
+
+  const [buffer, { width, height }, duration, jpegThumbnail] = await Promise.all([
+    fs.readFile(outputPath),
+    getMediaDimensions(outputPath),
+    getMediaDuration(outputPath),
+    generateJpegThumbnail(outputPath, path.join(jobDir, 'thumb.jpg')),
+  ]);
+
+  return { buffer, mimetype: 'video/mp4', width, height, duration, jpegThumbnail };
+}
+
+function buildVisualFilter(commandSpec, size, fps = null, options = {}) {
+  const filters = [];
+  const scaleFlags = options.softScale ? 'bilinear' : 'lanczos';
+
+  if (fps !== null) {
+    filters.push(`fps=${fps}`);
+  }
+
+  if (commandSpec.mode === 'full') {
+    filters.push(
+      `scale=${size}:${size}:force_original_aspect_ratio=decrease:flags=${scaleFlags}`,
+      ...(options.denoise ? [WEBP_TUNING.denoiseFilter] : []),
+      'format=rgba',
+      `pad=${size}:${size}:(ow-iw)/2:(oh-ih)/2:color=0x00000000`
+    );
+  } else {
+    // La coma escapada (\,) evita que FFmpeg divida min(iw,ih) como filtros separados
+    filters.push(
+      `crop=min(iw\\,ih):min(iw\\,ih):(iw-ow)/2:(ih-oh)*${commandSpec.yFactor}`,
+      `scale=${size}:${size}:flags=${scaleFlags}`,
+      'setsar=1',
+      ...(options.denoise ? [WEBP_TUNING.denoiseFilter] : []),
+      fps !== null ? 'format=yuv420p' : 'format=rgba'
+    );
+  }
+
+  return filters.join(',');
+}
+
+async function convertAudioToAdaptiveOggOpus(inputPath, wavPath, outputPath, maxBytes = CONFIG.maxAudioBytes) {
+  // Decodificar primero a WAV PCM elimina el start_time negativo de los MP4;
+  // si se omite este paso, WhatsApp en Android rechaza la reproducción del audio del sticker.
+  await runFfmpeg([
+    '-y',
+    '-i', inputPath,
+    '-map', '0:a:0',
+    '-vn',
+    '-sn',
+    '-dn',
+    '-ac', '1',
+    '-ar', '48000',
+    '-c:a', 'pcm_s16le',
+    wavPath,
+  ]);
+
+  const wavDuration = await getMediaDuration(wavPath);
+  // Clips cortos (< ~1m 50s) quedan automáticamente en 64k; clips largos bajan el bitrate
+  // de forma proporcional para mantenerse bajo el techo duro de 1,000,000 bytes de WhatsApp.
+  const rawKbps = Math.floor(((maxBytes * 8) / (wavDuration * 1000)) * 0.94);
+  let bitrateKbps = Math.max(8, Math.min(64, Number.isFinite(rawKbps) ? rawKbps : 64));
+
+  const encodeOpus = async (kbps, application = 'audio') => {
+    await runFfmpeg([
+      '-y',
+      '-i', wavPath,
+      '-c:a', 'libopus',
+      '-b:a', `${kbps}k`,
+      '-vbr', 'constrained',
+      '-application', application,
+      '-ac', '1',
+      '-ar', '48000',
+      '-f', 'ogg',
+      outputPath,
+    ]);
+    return await fs.readFile(outputPath);
+  };
+
+  let buffer = await encodeOpus(bitrateKbps);
+
+  for (let attempt = 0; attempt < 3 && buffer.length > maxBytes && bitrateKbps > 8; attempt += 1) {
+    const ratio = (maxBytes * 0.92) / buffer.length;
+    const nextKbps = Math.max(8, Math.min(bitrateKbps - 1, Math.floor(bitrateKbps * ratio)));
+    if (nextKbps >= bitrateKbps) break;
+    bitrateKbps = nextKbps;
+    buffer = await encodeOpus(bitrateKbps);
+  }
+
+  if (CONFIG.audioHardLimitBytes > 0 && buffer.length > CONFIG.audioHardLimitBytes) {
+    bitrateKbps = 6;
+    buffer = await encodeOpus(bitrateKbps, 'voip');
+  }
+
+  const duration = await getMediaDuration(outputPath);
+  return { buffer, duration, bitrateKbps };
+}
+
+async function convertImageToWebp(inputPath, outputPath, commandSpec) {
+  const vf = buildVisualFilter(commandSpec, 512);
+  await runFfmpeg([
+    '-y',
+    '-i', inputPath,
+    '-vf', vf,
+    '-c:v', 'libwebp',
+    '-lossless', '0',
+    '-q:v', String(WEBP_TUNING.staticQuality),
+    '-frames:v', '1',
+    outputPath,
+  ]);
+  return {
+    buffer: await fs.readFile(outputPath),
+    width: 512,
+    height: 512,
+  };
+}
+
+async function extractVideoStaticFrameToWebp(inputPath, outputPath, commandSpec) {
+  const duration = await getMediaDuration(inputPath);
+  const seekSec = duration > 2 ? 1 : (duration > 0.6 ? 0.3 : 0);
+  const vf = buildVisualFilter(commandSpec, 512);
+
+  const runWithSeek = async (seek) => {
+    await runFfmpeg([
+      '-y',
+      ...(seek > 0 ? ['-ss', String(seek)] : []),
+      '-i', inputPath,
+      '-vf', vf,
+      '-c:v', 'libwebp',
+      '-lossless', '0',
+      '-q:v', String(WEBP_TUNING.staticQuality),
+      '-frames:v', '1',
+      outputPath,
+    ]);
+    const buf = await fs.readFile(outputPath);
+    if (!buf.length) throw new Error('Empty static frame WebP');
+    return buf;
+  };
+
+  let buffer;
+  try {
+    buffer = await runWithSeek(seekSec);
+  } catch {
+    buffer = await runWithSeek(0);
+  }
+
+  return { buffer, width: 512, height: 512 };
+}
+
+function getCoverOwnerKey(msg) {
+  const jid = msg?.key?.remoteJid;
+  if (!isGroupJid(jid)) return jid;
+  return normalizeUserJid(msg?.key?.participant || activeSock?.user?.id || CONFIG.botNumber || jid);
+}
+
+function getStaticCoverPath(ownerKey) {
+  const hash = crypto.createHash('sha1').update(String(ownerKey)).digest('hex');
+  return path.join(CONFIG.staticCoversDir, `${hash}.webp`);
+}
+
+async function readSavedStaticCover(ownerKey) {
+  try {
+    const buf = await fs.readFile(getStaticCoverPath(ownerKey));
+    return buf.length > 0 ? buf : null;
+  } catch {
+    return null;
+  }
+}
+
+async function convertVideoToAnimatedWebp(inputPath, outputPath, commandSpec) {
+  const [fullDuration, sourceFps] = await Promise.all([
+    getMediaDuration(inputPath),
+    getVideoFps(inputPath),
+  ]);
+
+  const isLoop = commandSpec.strategy === 'loop';
+  const requestedLoop = commandSpec.loopSeconds || CONFIG.defaultLoopSeconds;
+  const requestedStart = commandSpec.loopStart || 0;
+  const clipStart = isLoop && fullDuration > 2
+    ? Math.min(requestedStart, Math.max(0, fullDuration - 2))
+    : 0;
+  const clipDuration = isLoop
+    ? Math.min(requestedLoop, Math.max(1, fullDuration - clipStart))
+    : fullDuration;
+
+  const isSharp = commandSpec.strategy === 'sharp';
+  const isMedium = commandSpec.strategy === 'medium';
+  const isLong = commandSpec.strategy === 'fluid' || isMedium || isSharp;
+  const profiles = isSharp
+    ? PROFILES.sharp
+    : isMedium
+      ? PROFILES.medium
+      : commandSpec.strategy === 'fluid'
+        ? PROFILES.fluid
+        : PROFILES.normal;
+
+  const maxBytes = CONFIG.maxWebpBytes;
+  const defaultCompression = isLong
+    ? WEBP_TUNING.compressionLevelLong
+    : WEBP_TUNING.compressionLevelNormal;
+
+  let startIndex = 0;
+  if (maxBytes > 0) {
+    const matched = profiles.findIndex((p) => clipDuration <= p.maxDuration);
+    startIndex = matched === -1 ? profiles.length - 1 : matched;
+  }
+
+  let passes = 0;
+  const formatFps = (fps) => Number(Math.max(0.5, Math.min(fps, sourceFps)).toFixed(2));
+
+  const encodePass = async ({ scale, fps, quality, denoise, compressionLevel }) => {
+    const cleanFps = formatFps(fps);
+    const vf = buildVisualFilter(commandSpec, scale, cleanFps, {
+      denoise: Boolean(denoise),
+      softScale: WEBP_TUNING.softScaleMaxQuality > 0 && quality <= WEBP_TUNING.softScaleMaxQuality,
+    });
+    passes += 1;
+
+    await runFfmpeg([
+      '-y',
+      ...(isLoop && clipStart > 0 ? ['-ss', String(clipStart)] : []),
+      '-i', inputPath,
+      ...(isLoop ? ['-t', String(clipDuration)] : []),
+      '-vf', vf,
+      '-c:v', 'libwebp_anim',
+      '-loop', '0',
+      '-an',
+      '-fps_mode', 'passthrough',
+      '-compression_level', String(compressionLevel),
+      '-q:v', String(quality),
+      outputPath,
+    ]);
+
+    const buffer = await fs.readFile(outputPath);
+    return {
+      buffer,
+      width: scale,
+      height: scale,
+      fps: cleanFps,
+      quality,
+      denoise: Boolean(denoise),
+      passes,
+      ...(isLoop ? { clipDuration, clipStart } : {}),
+    };
+  };
+
+  const firstProfile = profiles[startIndex];
+  let lastResult = await encodePass({
+    scale: firstProfile.scale,
+    fps: firstProfile.fps,
+    quality: firstProfile.quality,
+    denoise: firstProfile.denoise,
+    compressionLevel: defaultCompression,
+  });
+
+  if (maxBytes === 0) {
+    return lastResult;
+  }
+
+  // Si sobra margen real, aprovecha el espacio libre subiendo FPS/calidad sin perder el resultado válido
+  if (lastResult.buffer.length <= maxBytes) {
+    let bestValid = lastResult;
+
+    if (bestValid.buffer.length < maxBytes * WEBP_TUNING.upgradeProfileThreshold && startIndex > 0) {
+      const upper = profiles[startIndex - 1];
+      const upResult = await encodePass({
+        scale: upper.scale,
+        fps: upper.fps,
+        quality: upper.quality,
+        denoise: upper.denoise,
+        compressionLevel: defaultCompression,
+      });
+      if (upResult.buffer.length <= maxBytes) {
+        bestValid = upResult;
+      }
+    }
+
+    if (bestValid.buffer.length < maxBytes * WEBP_TUNING.boostThreshold) {
+      const headroom = Math.min(1.85, Math.max(1.12, (maxBytes * 0.94) / bestValid.buffer.length));
+      const boostedFps = isSharp
+        ? formatFps(bestValid.fps * Math.min(1.45, Math.sqrt(headroom)))
+        : isMedium
+          ? formatFps(bestValid.fps * Math.pow(headroom, 0.62))
+          : formatFps(bestValid.fps * Math.pow(headroom, 0.72));
+      const boostedQuality = isSharp
+        ? Math.min(WEBP_TUNING.boostMaxQuality, Math.round(bestValid.quality + Math.max(4, (headroom - 1) * 18)))
+        : isMedium
+          ? Math.min(WEBP_TUNING.boostMaxQuality, Math.round(bestValid.quality + Math.max(3, (headroom - 1) * 16)))
+          : Math.min(WEBP_TUNING.boostMaxQuality, Math.round(bestValid.quality + Math.max(3, (headroom - 1) * 14)));
+
+      if (boostedFps > bestValid.fps + 0.3 || boostedQuality >= bestValid.quality + 3) {
+        const boostResult = await encodePass({
+          scale: bestValid.width,
+          fps: boostedFps,
+          quality: boostedQuality,
+          denoise: bestValid.denoise,
+          compressionLevel: defaultCompression,
+        });
+
+        if (boostResult.buffer.length <= maxBytes) {
+          bestValid = boostResult;
+        } else if (bestValid.buffer.length < maxBytes * Math.max(0.5, WEBP_TUNING.boostThreshold - 0.09)) {
+          // Un único intento intermedio si el salto hacia arriba se pasó del tope
+          const midFps = formatFps((bestValid.fps + boostedFps) / 2);
+          const midQuality = Math.round((bestValid.quality + boostedQuality) / 2);
+          if (midFps > bestValid.fps + 0.2 || midQuality > bestValid.quality + 1) {
+            const midResult = await encodePass({
+              scale: bestValid.width,
+              fps: midFps,
+              quality: midQuality,
+              denoise: bestValid.denoise,
+              compressionLevel: defaultCompression,
+            });
+            if (midResult.buffer.length <= maxBytes) {
+              bestValid = midResult;
+            }
+          }
+        }
+      }
+    }
+
+    bestValid.passes = passes;
+    return bestValid;
+  }
+
+  // Si el pase inicial superó el tope, baja escalones hasta entrar en presupuesto
+  let prevOversized = lastResult;
+  for (let i = startIndex + 1; i < profiles.length; i += 1) {
+    if (lastResult.buffer.length > maxBytes * 1.8 && i + 1 < profiles.length) {
+      i += 1;
+    }
+
+    const profile = profiles[i];
+    prevOversized = lastResult;
+    lastResult = await encodePass({
+      scale: profile.scale,
+      fps: profile.fps,
+      quality: profile.quality,
+      denoise: profile.denoise,
+      compressionLevel: defaultCompression,
+    });
+
+    if (lastResult.buffer.length <= maxBytes) {
+      let bestValid = lastResult;
+
+      // Si al bajar un escalón quedó demasiado liviano, intenta rellenar una vez sin bajar resolución
+      if (bestValid.buffer.length < maxBytes * Math.max(0.5, WEBP_TUNING.boostThreshold - 0.08)) {
+        const midFps = formatFps(Math.min(prevOversized.fps, bestValid.fps * 1.3));
+        const midQuality = Math.min(
+          WEBP_TUNING.boostMaxQuality,
+          Math.round((bestValid.quality + Math.max(bestValid.quality + 4, prevOversized.quality)) / 2)
+        );
+        if (midFps > bestValid.fps + 0.3 || midQuality >= bestValid.quality + 3) {
+          const midResult = await encodePass({
+            scale: bestValid.width,
+            fps: midFps,
+            quality: midQuality,
+            denoise: bestValid.denoise,
+            compressionLevel: 6,
+          });
+          if (midResult.buffer.length <= maxBytes) {
+            bestValid = midResult;
+          }
+        }
+      }
+
+      bestValid.passes = passes;
+      return bestValid;
+    }
+  }
+
+  // Pases de rescate dinámicos para garantizar que ningún comando envíe un WebP > 1 MiB
+  if (lastResult.buffer.length > maxBytes && WEBP_TUNING.rescuePasses > 0) {
+    let curScale = lastResult.width;
+    let curFps = lastResult.fps;
+    let curQuality = lastResult.quality;
+
+    for (let extra = 0; extra < WEBP_TUNING.rescuePasses && lastResult.buffer.length > maxBytes; extra += 1) {
+      const ratio = (maxBytes * 0.88) / lastResult.buffer.length;
+      if (isSharp) {
+        curFps = Math.max(0.5, Number((curFps * Math.max(0.45, ratio * 0.9)).toFixed(2)));
+        if (curFps <= 0.6) {
+          curScale = Math.max(144, Math.floor((curScale * 0.85) / 16) * 16);
+        }
+        curQuality = Math.max(10, curQuality - 4);
+      } else if (isMedium) {
+        curFps = Math.max(1, Number((curFps * Math.max(0.5, Math.pow(ratio, 0.65))).toFixed(2)));
+        curScale = Math.max(128, Math.floor((curScale * Math.max(0.8, Math.pow(ratio, 0.2))) / 16) * 16);
+        curQuality = Math.max(8, curQuality - 3);
+      } else {
+        curFps = Math.max(1, Number((curFps * Math.max(0.55, Math.sqrt(ratio))).toFixed(2)));
+        curScale = Math.max(96, Math.floor((curScale * Math.max(0.75, Math.pow(ratio, 0.25))) / 16) * 16);
+        curQuality = Math.max(3, curQuality - 2);
+      }
+
+      lastResult = await encodePass({
+        scale: curScale,
+        fps: curFps,
+        quality: curQuality,
+        denoise: true,
+        compressionLevel: 6,
+      });
+    }
+  }
+
+  lastResult.passes = passes;
+  return lastResult;
+}
+
+async function addStickerExif(webpBuffer, packName, authorName) {
+  const img = new Webp.Image();
+  await img.load(webpBuffer);
+
+  const payload = {
+    'sticker-pack-id': crypto.randomBytes(16).toString('hex'),
+    'sticker-pack-name': packName,
+    'sticker-pack-publisher': authorName,
+    emojis: ['🔊'],
+  };
+
+  // Cabecera TIFF little-endian con tag 0x5741 ("WA") requerida por WhatsApp
+  const exifHeader = Buffer.from([
+    0x49, 0x49, 0x2a, 0x00, 0x08, 0x00, 0x00, 0x00,
+    0x01, 0x00, 0x41, 0x57, 0x07, 0x00, 0x00, 0x00,
+    0x00, 0x00, 0x16, 0x00, 0x00, 0x00,
+  ]);
+  const jsonBuffer = Buffer.from(JSON.stringify(payload), 'utf8');
+  const exif = Buffer.concat([exifHeader, jsonBuffer]);
+  exif.writeUIntLE(jsonBuffer.length, 14, 4);
+
+  img.exif = exif;
+  return await img.save(null);
+}
+
+async function downloadBuffer(sock, key, messageObj) {
+  return await withTimeout(
+    downloadMediaMessage(
+      { key, message: messageObj },
+      'buffer',
+      {},
+      {
+        logger,
+        reuploadRequest: sock.updateMediaMessage,
+      }
+    ),
+    CONFIG.mediaDownloadTimeoutMs,
+    'descarga del archivo de WhatsApp'
+  );
+}
+
+function uploadOptions(sock) {
+  return { upload: sock.waUploadToServer, mediaUploadTimeoutMs: CONFIG.mediaUploadTimeoutMs };
+}
+
+async function sendHumanTextReply(sock, jid, quotedMsg, text) {
+  if (isGroupJid(jid)) {
+    await warmGroupMetadata(sock, jid);
+  }
+  await sock.sendPresenceUpdate('composing', jid).catch(() => {});
+  await sleep(randomBetween(CONFIG.minReplyDelayMs, CONFIG.minReplyDelayMs + CONFIG.extraRandomDelayMs));
+  const sent = await withTimeout(
+    sock.sendMessage(jid, { text }, { quoted: quotedMsg }),
+    CONFIG.networkOpTimeoutMs,
+    'respuesta de texto'
+  );
+  trackSentMessageId(sent?.key?.id);
+  await sock.sendPresenceUpdate('paused', jid).catch(() => {});
+}
+
+function buildAckText(commandName, commandSpec, kind, sources, queuePos) {
+  if (kind === 'tiktok') {
+    if (queuePos > 1) {
+      return `Recibido (${commandName} · ${commandSpec.label}). En cola (#${queuePos}), descargando de TikTok y preparando tu sticker...`;
+    }
+    return `Recibido (${commandName} · ${commandSpec.label}). Descargando de TikTok y preparando tu sticker...`;
+  }
+
+  if (kind === 'sticker') {
+    if (queuePos > 1) {
+      return `Recibido (${commandName} · ${commandSpec.label}). En cola (#${queuePos}), en un momento te envío tu sticker...`;
+    }
+    return `Recibido (${commandName} · ${commandSpec.label}). Procesando tu sticker, en un momento te lo envío...`;
+  }
+
+  if (kind === 'border') {
+    if (queuePos > 1) {
+      return `Recibido (${commandName}). En cola (#${queuePos}), quitando bordes, en un momento te envío el sticker...`;
+    }
+    return `Recibido (${commandName}). Quitando bordes, en un momento te envío el sticker...`;
+  }
+
+  const mediaLabel = sources.mediaType === 'video'
+    ? (sources.gifPlayback ? 'GIF' : 'video')
+    : sources.mediaType === 'sticker' ? 'sticker' : 'imagen';
+  if (queuePos > 1) {
+    return `Recibido (${commandName} · ${commandSpec.label}). En cola (#${queuePos}), recortando tu ${mediaLabel}, en un momento te lo envío...`;
+  }
+  return `Recibido (${commandName} · ${commandSpec.label}). Recortando tu ${mediaLabel}, en un momento te lo envío...`;
+}
+
+function scheduleAckReply(msg, text) {
+  // Si el resultado ya está listo y la confirmación sigue atrasada, se cancela (skip)
+  // para no mandar un "recibido" después del sticker.
+  const state = { skipped: false };
+  const promise = new Promise((resolve) => {
+    ackQueue.enqueue(async () => {
+      try {
+        if (state.skipped) {
+          resolve(0);
+          return;
+        }
+        const sock = await waitForActiveSock();
+        if (!sock) {
+          resolve(0);
+          return;
+        }
+        const jid = msg.key.remoteJid;
+        await markMessageReadIfPrivate(sock, msg);
+
+        // En grupos: reacción ⏳ en vez de texto (la mitad de mensajes enviados por la cuenta)
+        if (isGroupJid(jid) && CONFIG.groupAckMode === 'react') {
+          await sleep(randomBetween(CONFIG.ackMinDelayMs, CONFIG.ackMaxDelayMs));
+          if (state.skipped) {
+            resolve(0);
+            return;
+          }
+          const reactSock = (await waitForActiveSock()) || sock;
+          await warmGroupMetadata(reactSock, jid);
+          const sent = await withTimeout(
+            reactSock.sendMessage(jid, { react: { text: '⏳', key: msg.key } }),
+            CONFIG.networkOpTimeoutMs,
+            'reacción ⏳'
+          );
+          trackSentMessageId(sent?.key?.id);
+          resolve(Date.now());
+          return;
+        }
+
+        await sock.sendPresenceUpdate('composing', jid).catch(() => {});
+        await sleep(randomBetween(CONFIG.ackMinDelayMs, CONFIG.ackMaxDelayMs));
+        if (state.skipped) {
+          await sock.sendPresenceUpdate('paused', jid).catch(() => {});
+          resolve(0);
+          return;
+        }
+        const sendSock = (await waitForActiveSock()) || sock;
+        if (isGroupJid(jid)) {
+          await warmGroupMetadata(sendSock, jid);
+        }
+        const quoteOpts = CONFIG.quoteReply ? { quoted: msg } : {};
+        const sent = await withTimeout(
+          sendSock.sendMessage(jid, { text }, quoteOpts),
+          CONFIG.networkOpTimeoutMs,
+          'mensaje de recibido'
+        );
+        trackSentMessageId(sent?.key?.id);
+        await sendSock.sendPresenceUpdate('paused', jid).catch(() => {});
+        resolve(Date.now());
+      } catch (err) {
+        logLine('WARN', `[ACK WARN] [${jobTag(msg)}]`, err?.message || err);
+        resolve(0);
+      }
+    }).catch((err) => {
+      // La cola cortó la tarea por tiempo: el trabajo sigue sin esperar la confirmación
+      logLine('WARN', `[ACK WARN] [${jobTag(msg)}]`, err?.message || err);
+      resolve(0);
+    });
+  });
+  promise.skip = () => {
+    state.skipped = true;
+  };
+  return promise;
+}
+
+function scheduleReaction(msg, emoji) {
+  ackQueue.enqueue(async () => {
+    try {
+      const sock = await waitForActiveSock();
+      if (!sock) return;
+      const jid = msg.key.remoteJid;
+      if (isGroupJid(jid)) {
+        await warmGroupMetadata(sock, jid);
+      }
+      const sent = await withTimeout(
+        sock.sendMessage(jid, { react: { text: emoji, key: msg.key } }),
+        CONFIG.networkOpTimeoutMs,
+        `reacción ${emoji}`
+      );
+      trackSentMessageId(sent?.key?.id);
+    } catch (err) {
+      logLine('WARN', '[REACT WARN]', err?.message || err);
+    }
+  });
+}
+
+function isKnownCommand(cmd) {
+  if (!cmd) return false;
+  if (['/id', '/gid', '/help', '/ayuda', '/dl', '/descargar'].includes(cmd)) return true;
+  if (/^\/tktk[1-6]?$/.test(cmd) || /^\/loop[1-6]?$/.test(cmd)) return true;
+  return Boolean(
+    COMMANDS[cmd]
+    || LONG_STICKER_COMMANDS[cmd]
+    || STATIC_STICKER_COMMANDS[cmd]
+    || CROP_COMMANDS[cmd]
+    || BORDER_COMMANDS[cmd]
+  );
+}
+
+const lastUserCommandAt = new Map();
+
+// Ventanas deslizantes de 60 s para el tope de trabajos por minuto
+const RATE_WINDOW_MS = 60_000;
+const userJobTimes = new Map();
+const globalJobTimes = [];
+const lastLimitNoticeAt = new Map();
+
+function pruneWindow(times, now) {
+  while (times.length > 0 && now - times[0] >= RATE_WINDOW_MS) times.shift();
+}
+
+async function checkPerMinuteLimits(sock, msg, jid, isGroup) {
+  const userKey = normalizeUserJid(isGroup ? (msg.key?.participant || '') : jid) || jid;
+  // La cuenta del bot y el dueño no tienen tope
+  if (msg.key?.fromMe) return { ok: true, userKey };
+  const exempt = await isPrivateOwnerOrSelf(sock, isGroup ? (msg.key?.participant || '') : jid);
+  if (exempt) return { ok: true, userKey };
+
+  const now = Date.now();
+  pruneWindow(globalJobTimes, now);
+  const times = userJobTimes.get(userKey) || [];
+  pruneWindow(times, now);
+
+  if (CONFIG.maxStickersPerMinuteGlobal > 0 && globalJobTimes.length >= CONFIG.maxStickersPerMinuteGlobal) {
+    return { ok: false, reason: `total ${CONFIG.maxStickersPerMinuteGlobal}/min`, userKey };
+  }
+  if (CONFIG.maxStickersPerMinutePerUser > 0 && times.length >= CONFIG.maxStickersPerMinutePerUser) {
+    return { ok: false, reason: `usuario ${CONFIG.maxStickersPerMinutePerUser}/min`, userKey };
+  }
+
+  times.push(now);
+  globalJobTimes.push(now);
+  userJobTimes.set(userKey, times);
+  if (userJobTimes.size > 500) {
+    for (const [k, list] of userJobTimes) {
+      pruneWindow(list, now);
+      if (list.length === 0) userJobTimes.delete(k);
+    }
+  }
+  return { ok: true, userKey };
+}
+
+// Reacciona 🚫 como máximo una vez por usuario por minuto (no manda texto para no sumar mensajes)
+function notifyLimitOnce(msg, jid) {
+  const userKey = normalizeUserJid(isGroupJid(jid) ? (msg.key?.participant || '') : jid) || jid;
+  const now = Date.now();
+  if (now - (lastLimitNoticeAt.get(userKey) || 0) < RATE_WINDOW_MS) return;
+  lastLimitNoticeAt.set(userKey, now);
+  if (lastLimitNoticeAt.size > 500) {
+    for (const [k, ts] of lastLimitNoticeAt) if (now - ts >= RATE_WINDOW_MS) lastLimitNoticeAt.delete(k);
+  }
+  scheduleReaction(msg, '🚫');
+}
+
+async function isExemptFromGroupCooldown(sock, msg) {
+  if (msg.key?.fromMe) return true;
+  const participant = msg.key?.participant || msg.key?.participantPn || msg.key?.participantAlt;
+  if (!participant) return false;
+  return await isPrivateOwnerOrSelf(sock, participant);
+}
+
+function passesGroupUserCooldown(jid, msg) {
+  if (CONFIG.groupUserCooldownMs <= 0) return true;
+  const key = `${normalizeGroupJid(jid)}|${normalizeUserJid(msg.key?.participant || '')}`;
+  const now = Date.now();
+  const prev = lastUserCommandAt.get(key) || 0;
+  if (now - prev < CONFIG.groupUserCooldownMs) return false;
+  lastUserCommandAt.set(key, now);
+  if (lastUserCommandAt.size > 500) {
+    for (const [k, ts] of lastUserCommandAt) {
+      if (now - ts >= CONFIG.groupUserCooldownMs) lastUserCommandAt.delete(k);
+    }
+  }
+  return true;
+}
+
+async function handlePermissionCommand(msg, jid, action) {
+  const norm = normalizeGroupJid(jid);
+  const wasEnabled = dynamicAllowedGroups.has(norm);
+  if (action === 'on') {
+    dynamicAllowedGroups.add(norm);
+  } else {
+    dynamicAllowedGroups.delete(norm);
+  }
+
+  try {
+    if (wasEnabled !== dynamicAllowedGroups.has(norm)) {
+      await saveAllowedGroups();
+    }
+  } catch (err) {
+    logLine('ERR', `[PERMISOS ERROR] No se pudo guardar allowed_groups.json: ${err?.message || err}`);
+  }
+
+  const stillEnabledByConfig = action === 'off' && isGroupEnabled(jid);
+  const replyText = action === 'on'
+    ? '✅ Bot activado en este grupo.'
+    : stillEnabledByConfig
+      ? '⛔ Desactivado aquí, pero este grupo sigue en allowedGroupJids de bot.config.js.'
+      : '⛔ Bot desactivado en este grupo.';
+
+  logLine('INFO', `[PERMISOS] ${action === 'on' ? 'Activado' : 'Desactivado'} en ${jid} (grupos dinámicos: ${dynamicAllowedGroups.size})`);
+
+  sendQueue.enqueue(async () => {
+    const sock = await waitForActiveSock();
+    if (!sock) return;
+    await warmGroupMetadata(sock, jid);
+    const sent = await sock.sendMessage(jid, { text: replyText }, { quoted: msg }).catch(() => null);
+    trackSentMessageId(sent?.key?.id);
+  }).catch(() => {});
+}
+
+async function waitAfterAck(ackPromise, delayPromise) {
+  let ackDoneAt = 0;
+  if (ackPromise) {
+    try {
+      // El resultado ya está listo: espera la confirmación como máximo maxAckWaitMs
+      ackDoneAt = await withTimeout(ackPromise, CONFIG.maxAckWaitMs, 'confirmación');
+    } catch {
+      ackPromise.skip?.();
+      ackDoneAt = 0;
+      logLine('WARN', '[ACK] La confirmación se atrasó; se envía el resultado sin esperarla.');
+    }
+  }
+  await delayPromise;
+  if (ackDoneAt) {
+    const elapsed = Date.now() - ackDoneAt;
+    const minGapMs = randomBetween(1000, 1800);
+    if (elapsed < minGapMs) {
+      await sleep(minGapMs - elapsed);
+    }
+  }
+}
+
+async function sendAudioSticker(
+  sock,
+  jid,
+  quotedMsg,
+  { webpBuffer, audioBuffer, durationSeconds, isAnimated, width, height }
+) {
+  if (isGroupJid(jid)) {
+    await warmGroupMetadata(sock, jid);
+  }
+  const stickerMedia = await prepareWAMessageMedia(
+    { sticker: webpBuffer },
+    uploadOptions(sock)
+  );
+  const audioMedia = await prepareWAMessageMedia(
+    { audio: audioBuffer, mimetype: 'audio/ogg; codecs=opus' },
+    uploadOptions(sock)
+  );
+
+  // Solo los 9 campos exactos del audioMessage nativo (omitir ptt evita inconsistencias en proto2)
+  const cleanAudioMessage = {
+    url: audioMedia.audioMessage.url,
+    mimetype: 'audio/ogg; codecs=opus',
+    fileSha256: audioMedia.audioMessage.fileSha256,
+    fileLength: audioMedia.audioMessage.fileLength,
+    seconds: Math.max(1, Math.round(durationSeconds)),
+    mediaKey: audioMedia.audioMessage.mediaKey,
+    fileEncSha256: audioMedia.audioMessage.fileEncSha256,
+    directPath: audioMedia.audioMessage.directPath,
+    mediaKeyTimestamp: audioMedia.audioMessage.mediaKeyTimestamp,
+  };
+
+  const enrichedStickerMessage = {
+    ...stickerMedia.stickerMessage,
+    mimetype: 'image/webp',
+    isAnimated,
+    width,
+    height,
+    stickerSentTs: Date.now(),
+    isAvatar: false,
+    isAiSticker: false,
+    isLottie: false,
+    premium: 0,
+    audioMessage: cleanAudioMessage,
+  };
+
+  const genOptions = { userJid: sock.user.id };
+  if (CONFIG.quoteReply && quotedMsg) {
+    genOptions.quoted = quotedMsg;
+  }
+
+  const waMsg = generateWAMessageFromContent(
+    jid,
+    {
+      audioStickerMessage: {
+        message: {
+          stickerMessage: enrichedStickerMessage,
+        },
+      },
+    },
+    genOptions
+  );
+
+  trackSentMessageId(waMsg.key.id);
+  await sock.relayMessage(jid, waMsg.message, { messageId: waMsg.key.id });
+}
+
+function formatVisualLogInfo(webpResult) {
+  if (!webpResult.fps) {
+    return `${webpResult.width}x${webpResult.height}`;
+  }
+  const loopTag = webpResult.clipDuration
+    ? `, loop ${webpResult.clipDuration.toFixed(1)}s${webpResult.clipStart ? `@${formatClockTime(webpResult.clipStart)}` : ''}`
+    : '';
+  return `${webpResult.width}x${webpResult.height} @ ${webpResult.fps}fps, q${webpResult.quality}${loopTag}, ${webpResult.passes}p`;
+}
+
+function resolveMediaSources(msg, content) {
+  const quoted = getQuotedContext(content);
+
+  if (content.videoMessage) {
+    return {
+      mode: 'video',
+      visualSource: { key: msg.key, message: { videoMessage: content.videoMessage } },
+      audioSource: { key: msg.key, message: { videoMessage: content.videoMessage } },
+    };
+  }
+
+  if (quoted?.quotedMessage?.videoMessage && !content.imageMessage) {
+    const qKey = buildQuotedKey(msg, quoted);
+    return {
+      mode: 'video',
+      visualSource: { key: qKey, message: { videoMessage: quoted.quotedMessage.videoMessage } },
+      audioSource: { key: qKey, message: { videoMessage: quoted.quotedMessage.videoMessage } },
+    };
+  }
+
+  if (content.imageMessage && quoted?.quotedMessage) {
+    const qKey = buildQuotedKey(msg, quoted);
+    if (quoted.quotedMessage.audioMessage) {
+      return {
+        mode: 'image+audio',
+        visualSource: { key: msg.key, message: { imageMessage: content.imageMessage } },
+        audioSource: { key: qKey, message: { audioMessage: quoted.quotedMessage.audioMessage } },
+      };
+    }
+    if (quoted.quotedMessage.documentMessage?.mimetype?.toLowerCase().startsWith('audio/')) {
+      return {
+        mode: 'image+audio',
+        visualSource: { key: msg.key, message: { imageMessage: content.imageMessage } },
+        audioSource: { key: qKey, message: { documentMessage: quoted.quotedMessage.documentMessage } },
+      };
+    }
+    if (quoted.quotedMessage.videoMessage) {
+      return {
+        mode: 'image+audio',
+        visualSource: { key: msg.key, message: { imageMessage: content.imageMessage } },
+        audioSource: { key: qKey, message: { videoMessage: quoted.quotedMessage.videoMessage } },
+      };
+    }
+  }
+
+  return null;
+}
+
+function resolveStaticStickerAction(msg, content, secondToken) {
+  if (secondToken === 'borrar' || secondToken === 'quitar' || secondToken === 'limpiar') {
+    return { action: 'delete-cover' };
+  }
+
+  const forceSaved = secondToken === 'portada' || secondToken === 'fija';
+  const quoted = getQuotedContext(content);
+  const qKey = buildQuotedKey(msg, quoted);
+
+  let quotedAudio = null;
+  if (quoted?.quotedMessage?.audioMessage) {
+    quotedAudio = { key: qKey, message: { audioMessage: quoted.quotedMessage.audioMessage } };
+  } else if (quoted?.quotedMessage?.documentMessage?.mimetype?.toLowerCase().startsWith('audio/')) {
+    quotedAudio = { key: qKey, message: { documentMessage: quoted.quotedMessage.documentMessage } };
+  }
+
+  const quotedVideo = quoted?.quotedMessage?.videoMessage
+    ? { key: qKey, message: { videoMessage: quoted.quotedMessage.videoMessage } }
+    : null;
+
+  const quotedImage = quoted?.quotedMessage?.imageMessage
+    ? { key: qKey, message: { imageMessage: quoted.quotedMessage.imageMessage } }
+    : null;
+
+  if (content.imageMessage && (quotedAudio || quotedVideo)) {
+    return {
+      action: 'sticker',
+      sources: {
+        mode: 'image+audio',
+        visualSource: { key: msg.key, message: { imageMessage: content.imageMessage } },
+        audioSource: quotedAudio || quotedVideo,
+      },
+    };
+  }
+
+  if (content.videoMessage) {
+    return {
+      action: 'sticker',
+      sources: {
+        mode: 'video',
+        visualSource: { key: msg.key, message: { videoMessage: content.videoMessage } },
+        audioSource: { key: msg.key, message: { videoMessage: content.videoMessage } },
+      },
+    };
+  }
+
+  if (quotedVideo && forceSaved) {
+    return {
+      action: 'sticker',
+      sources: {
+        mode: 'saved-image+audio',
+        audioSource: quotedVideo,
+      },
+    };
+  }
+
+  if (quotedVideo) {
+    return {
+      action: 'sticker',
+      sources: {
+        mode: 'video',
+        visualSource: quotedVideo,
+        audioSource: quotedVideo,
+      },
+    };
+  }
+
+  if (quotedAudio) {
+    return {
+      action: 'sticker',
+      sources: {
+        mode: 'saved-image+audio',
+        audioSource: quotedAudio,
+      },
+    };
+  }
+
+  if (content.imageMessage || quotedImage) {
+    return {
+      action: 'save-cover',
+      imageSource: content.imageMessage
+        ? { key: msg.key, message: { imageMessage: content.imageMessage } }
+        : quotedImage,
+    };
+  }
+
+  return { action: 'sticker', sources: null };
+}
+
+async function handleSaveStaticCoverJob(msg, imageSource, commandName, commandSpec) {
+  await refreshExternalConfig();
+  const sock = await waitForActiveSock();
+  if (!sock) {
+    logLine('WARN', `[DESCARTADO] Sin conexión activa para ${commandName}`);
+    return;
+  }
+
+  const jid = msg.key.remoteJid;
+  const coverKey = getCoverOwnerKey(msg);
+  await markMessageReadIfPrivate(sock, msg);
+
+  const jobDir = path.join(CONFIG.tempRoot, crypto.randomUUID());
+  await fs.mkdir(jobDir, { recursive: true });
+  await fs.mkdir(CONFIG.staticCoversDir, { recursive: true });
+
+  try {
+    const imgPath = path.join(jobDir, 'cover.img');
+    const webpPath = path.join(jobDir, 'cover.webp');
+    const rawImage = await downloadBuffer(sock, imageSource.key, imageSource.message);
+    await fs.writeFile(imgPath, rawImage);
+
+    const webpResult = await convertImageToWebp(imgPath, webpPath, commandSpec);
+    await fs.writeFile(getStaticCoverPath(coverKey), webpResult.buffer);
+
+    const p = parseCommandPrefix(commandName)?.prefix || CONFIG.commandPrefixes[0] || '/';
+    const sendSock = (await waitForActiveSock()) || sock;
+    await sendQueue.enqueue(() => sendHumanTextReply(
+      sendSock,
+      jid,
+      msg,
+      `Imagen estática permanente guardada (${commandSpec.label}).\n\nAhora responde a cualquier *audio, nota de voz o música* con *${p}fijo* (o a un video con *${p}fijo portada*) para crear el sticker con esta imagen.\nEnvía otra imagen con *${p}fijo* para cambiarla o usa *${p}fijo borrar* para quitarla.`
+    ));
+    logLine('INFO', `[OK] [${jobTag(msg)}] ${commandName} portada permanente guardada -> ${jid} (${(webpResult.buffer.length / 1024).toFixed(0)} KB)`);
+  } catch (err) {
+    logLine('ERR', `[STATIC COVER SAVE ERROR] [${jobTag(msg)}]`, err?.stack || err?.message || err);
+    const errSock = (await waitForActiveSock()) || sock;
+    await sendQueue.enqueue(() => sendHumanTextReply(
+      errSock,
+      jid,
+      msg,
+      'No pude guardar la imagen permanente. Revisa que el archivo no esté corrupto.'
+    )).catch(() => {});
+  } finally {
+    await fs.rm(jobDir, { recursive: true, force: true }).catch(() => {});
+  }
+}
+
+async function handleDeleteStaticCoverJob(msg, commandName = `${CONFIG.commandPrefixes[0] || '/'}fijo`) {
+  const sock = await waitForActiveSock();
+  if (!sock) return;
+
+  const jid = msg.key.remoteJid;
+  const coverKey = getCoverOwnerKey(msg);
+  await markMessageReadIfPrivate(sock, msg);
+
+  try {
+    await fs.unlink(getStaticCoverPath(coverKey));
+    await sendQueue.enqueue(() => sendHumanTextReply(sock, jid, msg, 'Imagen estática permanente eliminada.'));
+    logLine('INFO', `[OK] [${jobTag(msg)}] ${commandName} portada permanente eliminada -> ${jid}`);
+  } catch (err) {
+    if (err?.code === 'ENOENT') {
+      await sendQueue.enqueue(() => sendHumanTextReply(sock, jid, msg, 'No tenías ninguna imagen permanente guardada.'));
+    } else {
+      logLine('ERR', '[STATIC COVER DELETE ERROR]', err?.message || err);
+    }
+  }
+}
+
+function resolveCropMediaSource(msg, content) {
+  const quoted = getQuotedContext(content);
+
+  if (content.videoMessage) {
+    return {
+      mediaType: 'video',
+      source: { key: msg.key, message: { videoMessage: content.videoMessage } },
+      mimetype: content.videoMessage.mimetype || 'video/mp4',
+      gifPlayback: Boolean(content.videoMessage.gifPlayback),
+    };
+  }
+
+  if (content.imageMessage) {
+    return {
+      mediaType: 'image',
+      source: { key: msg.key, message: { imageMessage: content.imageMessage } },
+      mimetype: content.imageMessage.mimetype || 'image/jpeg',
+    };
+  }
+
+  if (quoted?.quotedMessage?.videoMessage) {
+    const qKey = buildQuotedKey(msg, quoted);
+    return {
+      mediaType: 'video',
+      source: { key: qKey, message: { videoMessage: quoted.quotedMessage.videoMessage } },
+      mimetype: quoted.quotedMessage.videoMessage.mimetype || 'video/mp4',
+      gifPlayback: Boolean(quoted.quotedMessage.videoMessage.gifPlayback),
+    };
+  }
+
+  if (quoted?.quotedMessage?.imageMessage) {
+    const qKey = buildQuotedKey(msg, quoted);
+    return {
+      mediaType: 'image',
+      source: { key: qKey, message: { imageMessage: quoted.quotedMessage.imageMessage } },
+      mimetype: quoted.quotedMessage.imageMessage.mimetype || 'image/jpeg',
+    };
+  }
+
+  const quotedSticker = getStickerFromMessage(quoted?.quotedMessage);
+  if (quotedSticker) {
+    const qKey = buildQuotedKey(msg, quoted);
+    return {
+      mediaType: 'sticker',
+      source: { key: qKey, message: { stickerMessage: quotedSticker } },
+      mimetype: 'image/webp',
+    };
+  }
+
+  return null;
+}
+
+// Sticker normal o el sticker dentro de un audio-sticker
+function getStickerFromMessage(message) {
+  if (!message) return null;
+  return message.stickerMessage || message.audioStickerMessage?.message?.stickerMessage || null;
+}
+
+// /borde: imagen enviada con el comando, o respuesta a un sticker o imagen
+function resolveBorderMediaSource(msg, content) {
+  if (content.imageMessage) {
+    return {
+      mediaType: 'image',
+      source: { key: msg.key, message: { imageMessage: content.imageMessage } },
+      mimetype: content.imageMessage.mimetype || 'image/jpeg',
+    };
+  }
+
+  const quoted = getQuotedContext(content);
+  const quotedSticker = getStickerFromMessage(quoted?.quotedMessage);
+  if (quotedSticker) {
+    return {
+      mediaType: 'sticker',
+      source: { key: buildQuotedKey(msg, quoted), message: { stickerMessage: quotedSticker } },
+      mimetype: 'image/webp',
+    };
+  }
+
+  if (quoted?.quotedMessage?.imageMessage) {
+    return {
+      mediaType: 'image',
+      source: { key: buildQuotedKey(msg, quoted), message: { imageMessage: quoted.quotedMessage.imageMessage } },
+      mimetype: quoted.quotedMessage.imageMessage.mimetype || 'image/jpeg',
+    };
+  }
+
+  return null;
+}
+
+async function handleStickerJob(msg, content, commandName, commandSpec, ackPromise = null, preResolved = undefined) {
+  const startedAt = Date.now();
+  await refreshExternalConfig();
+  const sock = await waitForActiveSock();
+  if (!sock) {
+    logLine('WARN', `[DESCARTADO] Sin conexión activa para ${commandName}`);
+    return;
+  }
+
+  const jid = msg.key.remoteJid;
+  const p = parseCommandPrefix(commandName)?.prefix || CONFIG.commandPrefixes[0] || '/';
+  const sources = preResolved !== undefined ? preResolved : resolveMediaSources(msg, content);
+
+  if (!ackPromise) {
+    await markMessageReadIfPrivate(sock, msg);
+  }
+
+  if (!sources) {
+    if (commandSpec.strategy === 'static') {
+      await sendHumanTextReply(
+        sock,
+        jid,
+        msg,
+        `Usa *${commandName}* de cualquiera de estas formas:\n• Envía o responde a un *video con música* para hacerlo sticker estático con su audio completo.\n• Envía una *imagen con ${commandName}* respondiendo a un *audio, nota de voz o video*.\n• Envía una *imagen sola con ${commandName}* para guardarla como portada permanente y luego responde a cualquier *audio/música* con *${p}fijo* (o a un video con *${p}fijo portada*; usa *${p}fijo borrar* para quitarla).\n\nPosiciones: ${p}fijo o ${p}fijo1 centro | ${p}fijo2 completo | ${p}fijo3 medio-arriba | ${p}fijo4 arriba | ${p}fijo5 medio-abajo | ${p}fijo6 abajo`
+      );
+      return;
+    }
+    if (commandSpec.strategy === 'loop') {
+      await sendHumanTextReply(
+        sock,
+        jid,
+        msg,
+        `Usa *${commandName}* enviando o respondiendo a un *video con audio*.\nToma un bucle corto súper fluido (${CONFIG.defaultLoopSeconds}s por defecto) y lo envía con el *audio completo*.\n\nEjemplos:\n• *${p}loop* (${CONFIG.defaultLoopSeconds}s desde el inicio, centro)\n• *${p}loop2 10* (10s completo sin recorte)\n• *${p}loop 0:45* (${CONFIG.defaultLoopSeconds}s empezando en 0:45)\n• *${p}loop1 10 1:15* (10s empezando en 1:15)`
+      );
+      return;
+    }
+
+    const modesHelp = commandSpec.strategy
+      ? `Fluido (< 1 MB): ${p}largo o ${p}largo1 centro | ${p}largo2 completo | ${p}largo3 medio-arriba | ${p}largo4 arriba | ${p}largo5 medio-abajo | ${p}largo6 abajo\nMedio (< 1 MB): ${p}medio o ${p}medio1..6\nNítido (< 1 MB): ${p}nitido o ${p}nitido1..6 (o ${p}largo1 n)`
+      : `Modos: ${p}s1 centro | ${p}s2 completo | ${p}s3 medio-arriba | ${p}s4 arriba | ${p}s5 medio-abajo | ${p}s6 abajo`;
+
+    await sendHumanTextReply(
+      sock,
+      jid,
+      msg,
+      `Usa *${commandName}* enviando o respondiendo a un *video con audio*, o envía una *imagen con ${commandName}* respondiendo a un *audio o nota de voz*.\n\n${modesHelp}`
+    );
+    return;
+  }
+
+  const jobDir = path.join(CONFIG.tempRoot, crypto.randomUUID());
+  await fs.mkdir(jobDir, { recursive: true });
+
+  if (!ackPromise) {
+    await sock.sendPresenceUpdate('composing', jid).catch(() => {});
+  }
+  const targetDelay = randomBetween(
+    CONFIG.minReplyDelayMs,
+    CONFIG.minReplyDelayMs + CONFIG.extraRandomDelayMs
+  );
+  const delayPromise = sleep(targetDelay);
+
+  // Registra este job como activo para el chat (control de presencia 'paused')
+  activeJobsByChat.set(jid, (activeJobsByChat.get(jid) || 0) + 1);
+
+  try {
+    let webpResult;
+    let audioResult;
+    let isAnimated = false;
+
+    const wavPath = path.join(jobDir, 'clean.wav');
+    const audioPath = path.join(jobDir, 'audio.ogg');
+    const webpPath = path.join(jobDir, 'sticker.webp');
+
+    if (sources.mode === 'video') {
+      const videoPath = path.join(jobDir, 'input.mp4');
+      const rawVideo = await downloadBuffer(sock, sources.visualSource.key, sources.visualSource.message);
+      await fs.writeFile(videoPath, rawVideo);
+
+      if (!(await hasAudioStream(videoPath))) {
+        logLine('WARN', `[SIN RESULTADO] [${jobTag(msg)}] ${commandName} -> ${jid} | video sin pista de audio | ${formatJobTiming(msg, startedAt)}`);
+        await waitAfterAck(ackPromise, delayPromise);
+        const sent = await (activeSock || sock).sendMessage(
+          jid,
+          { text: 'Ese video no trae pista de audio.' },
+          { quoted: msg }
+        );
+        trackSentMessageId(sent?.key?.id);
+        return;
+      }
+
+      if (commandSpec.strategy === 'static') {
+        isAnimated = false;
+        const [webpResult_, audioResult_] = await Promise.all([
+          extractVideoStaticFrameToWebp(videoPath, webpPath, commandSpec),
+          convertAudioToAdaptiveOggOpus(videoPath, wavPath, audioPath),
+        ]);
+        webpResult = webpResult_;
+        audioResult = audioResult_;
+      } else {
+        isAnimated = true;
+        const [webpResult_, audioResult_] = await Promise.all([
+          convertVideoToAnimatedWebp(videoPath, webpPath, commandSpec),
+          convertAudioToAdaptiveOggOpus(videoPath, wavPath, audioPath),
+        ]);
+        webpResult = webpResult_;
+        audioResult = audioResult_;
+      }
+    } else if (sources.mode === 'saved-image+audio') {
+      const savedCover = await readSavedStaticCover(getCoverOwnerKey(msg));
+      if (!savedCover) {
+        logLine('WARN', `[SIN RESULTADO] [${jobTag(msg)}] ${commandName} -> ${jid} | sin portada guardada | ${formatJobTiming(msg, startedAt)}`);
+        await waitAfterAck(ackPromise, delayPromise);
+        const sent = await (activeSock || sock).sendMessage(
+          jid,
+          { text: `No tienes una imagen permanente guardada todavía. Envía primero una *imagen con ${p}fijo* para guardarla, o envía una *imagen con ${p}fijo* respondiendo directamente al audio.` },
+          { quoted: msg }
+        );
+        trackSentMessageId(sent?.key?.id);
+        return;
+      }
+
+      const rawAudioPath = path.join(jobDir, 'input.media');
+      const rawAudio = await downloadBuffer(sock, sources.audioSource.key, sources.audioSource.message);
+      await fs.writeFile(rawAudioPath, rawAudio);
+
+      if (!(await hasAudioStream(rawAudioPath))) {
+        logLine('WARN', `[SIN RESULTADO] [${jobTag(msg)}] ${commandName} -> ${jid} | audio citado inválido | ${formatJobTiming(msg, startedAt)}`);
+        await waitAfterAck(ackPromise, delayPromise);
+        const sent = await (activeSock || sock).sendMessage(
+          jid,
+          { text: 'El mensaje citado no contiene audio válido.' },
+          { quoted: msg }
+        );
+        trackSentMessageId(sent?.key?.id);
+        return;
+      }
+
+      isAnimated = false;
+      webpResult = { buffer: savedCover, width: 512, height: 512 };
+      audioResult = await convertAudioToAdaptiveOggOpus(rawAudioPath, wavPath, audioPath);
+    } else {
+      const imgPath = path.join(jobDir, 'input.img');
+      const rawAudioPath = path.join(jobDir, 'input.media');
+
+      const [rawImage, rawAudio] = await Promise.all([
+        downloadBuffer(sock, sources.visualSource.key, sources.visualSource.message),
+        downloadBuffer(sock, sources.audioSource.key, sources.audioSource.message),
+      ]);
+
+      await Promise.all([
+        fs.writeFile(imgPath, rawImage),
+        fs.writeFile(rawAudioPath, rawAudio),
+      ]);
+
+      if (!(await hasAudioStream(rawAudioPath))) {
+        logLine('WARN', `[SIN RESULTADO] [${jobTag(msg)}] ${commandName} -> ${jid} | audio citado inválido | ${formatJobTiming(msg, startedAt)}`);
+        await waitAfterAck(ackPromise, delayPromise);
+        const sent = await (activeSock || sock).sendMessage(
+          jid,
+          { text: 'El mensaje citado no contiene audio válido.' },
+          { quoted: msg }
+        );
+        trackSentMessageId(sent?.key?.id);
+        return;
+      }
+
+      const [webpResult_, audioResult_] = await Promise.all([
+        convertImageToWebp(imgPath, webpPath, commandSpec),
+        convertAudioToAdaptiveOggOpus(rawAudioPath, wavPath, audioPath),
+      ]);
+      webpResult = webpResult_;
+      audioResult = audioResult_;
+    }
+
+    if (CONFIG.audioHardLimitBytes > 0 && audioResult.buffer.length > CONFIG.audioHardLimitBytes) {
+      logLine('WARN', `[SIN RESULTADO] [${jobTag(msg)}] ${commandName} -> ${jid} | audio supera el límite | ${formatJobTiming(msg, startedAt)}`);
+      await waitAfterAck(ackPromise, delayPromise);
+      const sent = await (activeSock || sock).sendMessage(
+        jid,
+        {
+          text: `El audio supera el límite máximo configurado (${(CONFIG.audioHardLimitBytes / 1024).toFixed(0)} KB) incluso al bitrate mínimo (${(audioResult.buffer.length / 1024).toFixed(0)} KB). Recórtalo un poco e inténtalo de nuevo.`,
+        },
+        { quoted: msg }
+      );
+      trackSentMessageId(sent?.key?.id);
+      return;
+    }
+
+    const taggedWebp = await addStickerExif(webpResult.buffer, CONFIG.packName, CONFIG.authorName);
+
+    if (CONFIG.webpHardLimitBytes > 0 && taggedWebp.length > CONFIG.webpHardLimitBytes) {
+      await waitAfterAck(ackPromise, delayPromise);
+      const sent = await (activeSock || sock).sendMessage(
+        jid,
+        {
+          text: `El sticker animado superó el límite configurado (${(CONFIG.webpHardLimitBytes / 1024).toFixed(0)} KB; salió en ${(taggedWebp.length / 1024).toFixed(0)} KB) incluso con compresión máxima. Prueba con *${p}loop* (bucle corto fluido + audio completo) o *${p}fijo* (imagen estática + audio completo).`,
+        },
+        { quoted: msg }
+      );
+      trackSentMessageId(sent?.key?.id);
+      logLine('WARN', `[LIMITE WEBP] ${commandName} -> ${jid} | ${(taggedWebp.length / 1024).toFixed(0)} KB (${formatVisualLogInfo(webpResult)})`);
+      return;
+    }
+
+    await waitAfterAck(ackPromise, delayPromise);
+
+    const sendSock = (await waitForActiveSock()) || sock;
+    await sendQueue.enqueue(() => sendAudioSticker(sendSock, jid, msg, {
+      webpBuffer: taggedWebp,
+      audioBuffer: audioResult.buffer,
+      durationSeconds: audioResult.duration,
+      isAnimated,
+      width: webpResult.width,
+      height: webpResult.height,
+    }));
+
+    logLine(
+      'INFO',
+      `[OK] [${jobTag(msg)}] ${commandName} (${commandSpec.label}) -> ${jid} | audio ${audioResult.duration.toFixed(1)}s | WebP ${(taggedWebp.length / 1024).toFixed(0)} KB (${formatVisualLogInfo(webpResult)}) | Audio ${(audioResult.buffer.length / 1024).toFixed(0)} KB (${audioResult.bitrateKbps}k) | ${formatJobTiming(msg, startedAt)}`
+    );
+  } catch (err) {
+    logLine('ERR', `[STICKER ERROR] [${jobTag(msg)}]`, err?.stack || err?.message || err);
+    await waitAfterAck(ackPromise, delayPromise);
+    const replySock = activeSock || sock;
+    const sent = await replySock
+      .sendMessage(
+        jid,
+        { text: 'No pude generar el sticker con audio. Revisa que el archivo no esté corrupto.' },
+        { quoted: msg }
+      )
+      .catch(() => null);
+    trackSentMessageId(sent?.key?.id);
+  } finally {
+    const current = activeJobsByChat.get(jid) || 1;
+    const next = current - 1;
+    if (next <= 0) {
+      activeJobsByChat.delete(jid);
+      await (activeSock || sock).sendPresenceUpdate('paused', jid).catch(() => {});
+    } else {
+      activeJobsByChat.set(jid, next);
+    }
+    await fs.rm(jobDir, { recursive: true, force: true }).catch(() => {});
+  }
+}
+
+async function handleTikTokStickerJob(msg, parsed, ackPromise = null) {
+  const startedAt = Date.now();
+  await refreshExternalConfig();
+  const sock = await waitForActiveSock();
+  if (!sock) {
+    logLine('WARN', `[DESCARTADO] Sin conexión activa para ${parsed.commandName}`);
+    return;
+  }
+
+  const jid = msg.key.remoteJid;
+  if (!ackPromise) {
+    await markMessageReadIfPrivate(sock, msg);
+  }
+
+  if (!parsed.url) {
+    const p = parseCommandPrefix(parsed.commandName)?.prefix || CONFIG.commandPrefixes[0] || '/';
+    await sendHumanTextReply(
+      sock,
+      jid,
+      msg,
+      `Usa *${p}tktk enlace* pegando un enlace de TikTok (o responde a un mensaje que tenga el enlace con *${p}tktk*).\n\nEjemplos:\n• *${p}tktk https://vm.tiktok.com/...*\n• *${p}tktk https://vm.tiktok.com/... 2* (sin recorte)\n• *${p}tktk https://vm.tiktok.com/... medio* (punto medio entre fluido y nítido)\n• *${p}tktk https://vm.tiktok.com/... loop* (bucle corto fluido + audio completo)\n• *${p}tktk https://vm.tiktok.com/... fijo* (imagen estática + audio completo)\n• *${p}tktk https://vm.tiktok.com/... nitido* (más nitidez, menos FPS)`
+    );
+    return;
+  }
+
+  const jobDir = path.join(CONFIG.tempRoot, crypto.randomUUID());
+  await fs.mkdir(jobDir, { recursive: true });
+
+  if (!ackPromise) {
+    await sock.sendPresenceUpdate('composing', jid).catch(() => {});
+  }
+  const targetDelay = randomBetween(
+    CONFIG.minReplyDelayMs,
+    CONFIG.minReplyDelayMs + CONFIG.extraRandomDelayMs
+  );
+  const delayPromise = sleep(targetDelay);
+
+  // Registra este job como activo para el chat (control de presencia 'paused')
+  activeJobsByChat.set(jid, (activeJobsByChat.get(jid) || 0) + 1);
+
+  try {
+    const media = await downloadTikTokMedia(parsed.url, jobDir);
+    const wavPath = path.join(jobDir, 'clean.wav');
+    const audioPath = path.join(jobDir, 'audio.ogg');
+    const webpPath = path.join(jobDir, 'sticker.webp');
+
+    let webpResult;
+    let audioResult;
+    let isAnimated = false;
+
+    if (media.type === 'slideshow') {
+      if (!(await hasAudioStream(media.audioPath))) {
+        logLine('WARN', `[SIN RESULTADO] [${jobTag(msg)}] ${parsed.commandName} -> ${jid} | TikTok de fotos sin audio | ${formatJobTiming(msg, startedAt)}`);
+        await waitAfterAck(ackPromise, delayPromise);
+        const sent = await (activeSock || sock).sendMessage(
+          jid,
+          { text: 'Ese TikTok de fotos no trae pista de audio válida.' },
+          { quoted: msg }
+        );
+        trackSentMessageId(sent?.key?.id);
+        return;
+      }
+      isAnimated = false;
+      const [webpResult_, audioResult_] = await Promise.all([
+        convertImageToWebp(media.imagePath, webpPath, parsed.commandSpec),
+        convertAudioToAdaptiveOggOpus(media.audioPath, wavPath, audioPath),
+      ]);
+      webpResult = webpResult_;
+      audioResult = audioResult_;
+    } else {
+      if (!(await hasAudioStream(media.videoPath))) {
+        logLine('WARN', `[SIN RESULTADO] [${jobTag(msg)}] ${parsed.commandName} -> ${jid} | TikTok sin audio | ${formatJobTiming(msg, startedAt)}`);
+        await waitAfterAck(ackPromise, delayPromise);
+        const sent = await (activeSock || sock).sendMessage(
+          jid,
+          { text: 'Ese video de TikTok no tiene pista de audio.' },
+          { quoted: msg }
+        );
+        trackSentMessageId(sent?.key?.id);
+        return;
+      }
+
+      if (parsed.commandSpec.strategy === 'static') {
+        isAnimated = false;
+        const [webpResult_, audioResult_] = await Promise.all([
+          extractVideoStaticFrameToWebp(media.videoPath, webpPath, parsed.commandSpec),
+          convertAudioToAdaptiveOggOpus(media.videoPath, wavPath, audioPath),
+        ]);
+        webpResult = webpResult_;
+        audioResult = audioResult_;
+      } else {
+        isAnimated = true;
+        const [webpResult_, audioResult_] = await Promise.all([
+          convertVideoToAnimatedWebp(media.videoPath, webpPath, parsed.commandSpec),
+          convertAudioToAdaptiveOggOpus(media.videoPath, wavPath, audioPath),
+        ]);
+        webpResult = webpResult_;
+        audioResult = audioResult_;
+      }
+    }
+
+    if (CONFIG.audioHardLimitBytes > 0 && audioResult.buffer.length > CONFIG.audioHardLimitBytes) {
+      logLine('WARN', `[SIN RESULTADO] [${jobTag(msg)}] ${parsed.commandName} -> ${jid} | audio de TikTok supera el límite | ${formatJobTiming(msg, startedAt)}`);
+      await waitAfterAck(ackPromise, delayPromise);
+      const sent = await (activeSock || sock).sendMessage(
+        jid,
+        {
+          text: `El audio de ese TikTok supera el límite configurado (${(CONFIG.audioHardLimitBytes / 1024).toFixed(0)} KB; salió en ${(audioResult.buffer.length / 1024).toFixed(0)} KB).`,
+        },
+        { quoted: msg }
+      );
+      trackSentMessageId(sent?.key?.id);
+      return;
+    }
+
+    const taggedWebp = await addStickerExif(webpResult.buffer, CONFIG.packName, CONFIG.authorName);
+
+    if (CONFIG.webpHardLimitBytes > 0 && taggedWebp.length > CONFIG.webpHardLimitBytes) {
+      await waitAfterAck(ackPromise, delayPromise);
+      const sent = await (activeSock || sock).sendMessage(
+        jid,
+        {
+          text: `El sticker animado de ese TikTok superó el límite configurado (${(CONFIG.webpHardLimitBytes / 1024).toFixed(0)} KB; salió en ${(taggedWebp.length / 1024).toFixed(0)} KB). Prueba agregando *loop* o *fijo* al comando.`,
+        },
+        { quoted: msg }
+      );
+      trackSentMessageId(sent?.key?.id);
+      logLine('WARN', `[LIMITE WEBP TIKTOK] ${parsed.commandName} -> ${jid} | ${(taggedWebp.length / 1024).toFixed(0)} KB (${formatVisualLogInfo(webpResult)})`);
+      return;
+    }
+
+    await waitAfterAck(ackPromise, delayPromise);
+
+    const sendSock = (await waitForActiveSock()) || sock;
+    await sendQueue.enqueue(() => sendAudioSticker(sendSock, jid, msg, {
+      webpBuffer: taggedWebp,
+      audioBuffer: audioResult.buffer,
+      durationSeconds: audioResult.duration,
+      isAnimated,
+      width: webpResult.width,
+      height: webpResult.height,
+    }));
+
+    logLine(
+      'INFO',
+      `[OK] [${jobTag(msg)}] ${parsed.commandName} (${parsed.commandSpec.label} · ${media.via}) -> ${jid} | audio ${audioResult.duration.toFixed(1)}s | WebP ${(taggedWebp.length / 1024).toFixed(0)} KB (${formatVisualLogInfo(webpResult)}) | Audio ${(audioResult.buffer.length / 1024).toFixed(0)} KB (${audioResult.bitrateKbps}k) | ${formatJobTiming(msg, startedAt)}`
+    );
+  } catch (err) {
+    logLine('ERR', `[TIKTOK ERROR] [${jobTag(msg)}]`, err?.stack || err?.message || err);
+    await waitAfterAck(ackPromise, delayPromise);
+    const replySock = activeSock || sock;
+    const sent = await replySock
+      .sendMessage(
+        jid,
+        { text: 'No pude descargar o convertir ese enlace de TikTok. Verifica que sea público y válido.' },
+        { quoted: msg }
+      )
+      .catch(() => null);
+    trackSentMessageId(sent?.key?.id);
+  } finally {
+    const current = activeJobsByChat.get(jid) || 1;
+    const next = current - 1;
+    if (next <= 0) {
+      activeJobsByChat.delete(jid);
+      await (activeSock || sock).sendPresenceUpdate('paused', jid).catch(() => {});
+    } else {
+      activeJobsByChat.set(jid, next);
+    }
+    await fs.rm(jobDir, { recursive: true, force: true }).catch(() => {});
+  }
+}
+
+async function handleCropMediaJob(msg, content, commandName, commandSpec, ackPromise = null, preResolved = undefined) {
+  const startedAt = Date.now();
+  await refreshExternalConfig();
+  const sock = await waitForActiveSock();
+  if (!sock) {
+    logLine('WARN', `[DESCARTADO] Sin conexión activa para ${commandName}`);
+    return;
+  }
+
+  const jid = msg.key.remoteJid;
+  const media = preResolved !== undefined ? preResolved : resolveCropMediaSource(msg, content);
+
+  if (!ackPromise) {
+    await markMessageReadIfPrivate(sock, msg);
+  }
+
+  if (!media) {
+    const p = parseCommandPrefix(commandName)?.prefix || CONFIG.commandPrefixes[0] || '/';
+    await sendQueue.enqueue(() => sendHumanTextReply(
+      sock,
+      jid,
+      msg,
+      `Usa *${commandName}* enviando o respondiendo a una *imagen*, *video*, *GIF* o *sticker*.\n\nRecortes: ${p}r1 centro | ${p}r2 medio-arriba | ${p}r3 arriba | ${p}r4 medio-abajo | ${p}r5 abajo`
+    ));
+    return;
+  }
+
+  const jobDir = path.join(CONFIG.tempRoot, crypto.randomUUID());
+  await fs.mkdir(jobDir, { recursive: true });
+
+  if (!ackPromise) {
+    await sock.sendPresenceUpdate('composing', jid).catch(() => {});
+  }
+  const targetDelay = randomBetween(
+    CONFIG.minReplyDelayMs,
+    CONFIG.minReplyDelayMs + CONFIG.extraRandomDelayMs
+  );
+  const delayPromise = sleep(targetDelay);
+
+  // Registra este job como activo para el chat (control de presencia 'paused')
+  activeJobsByChat.set(jid, (activeJobsByChat.get(jid) || 0) + 1);
+
+  try {
+    const rawBuffer = await downloadBuffer(sock, media.source.key, media.source.message);
+    let result;
+
+    if (media.mediaType === 'video') {
+      const videoPath = path.join(jobDir, 'input.mp4');
+      await fs.writeFile(videoPath, rawBuffer);
+      result = await cropVideoMedia(videoPath, jobDir, commandSpec);
+    } else {
+      const imgPath = path.join(jobDir, 'input.img');
+      await fs.writeFile(imgPath, rawBuffer);
+      result = await cropImageMedia(imgPath, jobDir, commandSpec, media.mimetype);
+    }
+
+    await waitAfterAck(ackPromise, delayPromise);
+
+    const sendSock = (await waitForActiveSock()) || sock;
+    if (isGroupJid(jid)) {
+      await warmGroupMetadata(sendSock, jid);
+    }
+    const sendOptions = { ...(CONFIG.quoteReply ? { quoted: msg } : {}), mediaUploadTimeoutMs: CONFIG.mediaUploadTimeoutMs };
+
+    if (media.mediaType === 'video') {
+      const payload = {
+        video: result.buffer,
+        mimetype: result.mimetype,
+        seconds: Math.max(1, Math.round(result.duration)),
+        ...(result.width ? { width: result.width } : {}),
+        ...(result.height ? { height: result.height } : {}),
+        ...(media.gifPlayback ? { gifPlayback: true } : {}),
+        ...(result.jpegThumbnail ? { jpegThumbnail: result.jpegThumbnail } : {}),
+      };
+      await sendQueue.enqueue(async () => {
+        const sent = await sendSock.sendMessage(jid, payload, sendOptions);
+        trackSentMessageId(sent?.key?.id);
+      });
+    } else {
+      const payload = {
+        image: result.buffer,
+        mimetype: result.mimetype,
+        ...(result.width ? { width: result.width } : {}),
+        ...(result.height ? { height: result.height } : {}),
+        ...(result.jpegThumbnail ? { jpegThumbnail: result.jpegThumbnail } : {}),
+      };
+      await sendQueue.enqueue(async () => {
+        const sent = await sendSock.sendMessage(jid, payload, sendOptions);
+        trackSentMessageId(sent?.key?.id);
+      });
+    }
+
+    logLine(
+      'INFO',
+      `[OK] [${jobTag(msg)}] ${commandName} (${commandSpec.label}) -> ${jid} | ${media.mediaType} (${result.width || '?'}x${result.height || '?'}) | ${(result.buffer.length / 1024).toFixed(0)} KB | ${formatJobTiming(msg, startedAt)}`
+    );
+  } catch (err) {
+    logLine('ERR', `[CROP ERROR] [${jobTag(msg)}]`, err?.stack || err?.message || err);
+    await waitAfterAck(ackPromise, delayPromise);
+    const replySock = activeSock || sock;
+    await sendQueue.enqueue(async () => {
+      const sent = await replySock
+        .sendMessage(
+          jid,
+          { text: 'No pude recortar el archivo. Revisa que no esté corrupto.' },
+          { quoted: msg }
+        )
+        .catch(() => null);
+      trackSentMessageId(sent?.key?.id);
+    });
+  } finally {
+    const current = activeJobsByChat.get(jid) || 1;
+    const next = current - 1;
+    if (next <= 0) {
+      activeJobsByChat.delete(jid);
+      await (activeSock || sock).sendPresenceUpdate('paused', jid).catch(() => {});
+    } else {
+      activeJobsByChat.set(jid, next);
+    }
+    await fs.rm(jobDir, { recursive: true, force: true }).catch(() => {});
+  }
+}
+
+// ---------- Recorte de stickers (/r1–/r5) y quitar bordes (/borde) con sharp ----------
+const STICKER_BOX_SAMPLE_FRAMES = 30;
+const STICKER_ALPHA_EMPTY = 15;
+const STICKER_WHITE_MIN = 235;
+const STICKER_BORDER_RATIO = 0.97;
+const STICKER_MIN_BOX = 16;
+const STICKER_MAX_RAW_BYTES = 600 * 1024 * 1024;
+
+async function decodeStickerFrames(inputBuffer, { animated }) {
+  const sharp = await getSharp();
+  const pipeline = animated ? sharp(inputBuffer, { animated: true }) : sharp(inputBuffer).rotate();
+  const meta = animated ? await sharp(inputBuffer, { animated: true }).metadata() : null;
+
+  const estPages = Math.max(1, meta?.pages || 1);
+  const estBytes = (meta?.width || 0) * (meta?.pageHeight || meta?.height || 0) * estPages * 4;
+  if (estBytes > STICKER_MAX_RAW_BYTES) {
+    throw new Error('STICKER_TOO_MANY_FRAMES');
+  }
+
+  const { data, info } = await pipeline.ensureAlpha().raw().toBuffer({ resolveWithObject: true });
+  const pages = Math.max(1, info.pages || 1);
+  const width = info.width;
+  const pageHeight = pages > 1 ? (info.pageHeight || Math.floor(info.height / pages)) : info.height;
+  const frameBytes = width * pageHeight * 4;
+  if (info.channels !== 4 || frameBytes * pages !== data.length) {
+    throw new Error(`Decodificación inesperada (${width}x${pageHeight}x${pages}, ${info.channels} canales)`);
+  }
+
+  const rawDelay = Array.isArray(meta?.delay) ? meta.delay : [];
+  const delay = Array.from({ length: pages }, (_, i) => {
+    const d = Number(rawDelay[i]);
+    return Number.isFinite(d) && d > 0 ? d : 100;
+  });
+
+  return { data, width, pageHeight, pages, frameBytes, delay };
+}
+
+function sampleFrameIndices(pages) {
+  if (pages <= STICKER_BOX_SAMPLE_FRAMES) return Array.from({ length: pages }, (_, i) => i);
+  const out = new Set();
+  for (let i = 0; i < STICKER_BOX_SAMPLE_FRAMES; i += 1) {
+    out.add(Math.round((i * (pages - 1)) / (STICKER_BOX_SAMPLE_FRAMES - 1)));
+  }
+  return [...out];
+}
+
+// Caja del contenido no transparente de un frame
+function frameBoxTransparent(data, offset, w, h) {
+  let minX = w;
+  let minY = h;
+  let maxX = -1;
+  let maxY = -1;
+  for (let y = 0; y < h; y += 1) {
+    const rowStart = offset + y * w * 4;
+    for (let x = 0; x < w; x += 1) {
+      if (data[rowStart + x * 4 + 3] > STICKER_ALPHA_EMPTY) {
+        if (x < minX) minX = x;
+        if (x > maxX) maxX = x;
+        if (y < minY) minY = y;
+        if (y > maxY) maxY = y;
+      }
+    }
+  }
+  return maxX < 0 ? null : { left: minX, top: minY, right: maxX, bottom: maxY };
+}
+
+// Escanea desde los 4 bordes hacia adentro quitando filas/columnas casi blancas o transparentes;
+// se detiene en el contenido real, así no toca blancos internos (ojos, dientes, ropa).
+function frameBoxWhiteBorder(data, offset, w, h) {
+  const isBg = (i) => (
+    data[i + 3] <= STICKER_ALPHA_EMPTY
+    || (data[i] >= STICKER_WHITE_MIN && data[i + 1] >= STICKER_WHITE_MIN && data[i + 2] >= STICKER_WHITE_MIN)
+  );
+  const rowIsBorder = (y, x0, x1) => {
+    let bg = 0;
+    const base = offset + y * w * 4;
+    for (let x = x0; x <= x1; x += 1) if (isBg(base + x * 4)) bg += 1;
+    return bg >= (x1 - x0 + 1) * STICKER_BORDER_RATIO;
+  };
+  const colIsBorder = (x, y0, y1) => {
+    let bg = 0;
+    for (let y = y0; y <= y1; y += 1) if (isBg(offset + (y * w + x) * 4)) bg += 1;
+    return bg >= (y1 - y0 + 1) * STICKER_BORDER_RATIO;
+  };
+
+  let top = 0;
+  while (top < h && rowIsBorder(top, 0, w - 1)) top += 1;
+  if (top >= h) return null;
+  let bottom = h - 1;
+  while (bottom > top && rowIsBorder(bottom, 0, w - 1)) bottom -= 1;
+  let left = 0;
+  while (left < w && colIsBorder(left, top, bottom)) left += 1;
+  if (left >= w) return null;
+  let right = w - 1;
+  while (right > left && colIsBorder(right, top, bottom)) right -= 1;
+  return { left, top, right, bottom };
+}
+
+// Unión de cajas entre frames muestreados (evita que el recorte "vibre" en animados)
+function findStableContentBox(frames, mode) {
+  const { data, width, pageHeight, frameBytes, pages } = frames;
+  const finder = mode === 'white-border' ? frameBoxWhiteBorder : frameBoxTransparent;
+  let union = null;
+  for (const idx of sampleFrameIndices(pages)) {
+    const box = finder(data, idx * frameBytes, width, pageHeight);
+    if (!box) continue;
+    if (!union) {
+      union = { ...box };
+    } else {
+      union.left = Math.min(union.left, box.left);
+      union.top = Math.min(union.top, box.top);
+      union.right = Math.max(union.right, box.right);
+      union.bottom = Math.max(union.bottom, box.bottom);
+    }
+  }
+
+  const full = { left: 0, top: 0, width, height: pageHeight };
+  if (!union) return full;
+  const boxW = union.right - union.left + 1;
+  const boxH = union.bottom - union.top + 1;
+  if (boxW < STICKER_MIN_BOX || boxH < STICKER_MIN_BOX) return full;
+  return { left: union.left, top: union.top, width: boxW, height: boxH };
+}
+
+function squareRegionFromBox(box, yFactor) {
+  const side = Math.min(box.width, box.height);
+  return {
+    left: box.left + Math.round((box.width - side) / 2),
+    top: box.top + Math.round((box.height - side) * yFactor),
+    width: side,
+    height: side,
+  };
+}
+
+async function renderStickerFrames(frames, region, size, fit) {
+  const sharp = await getSharp();
+  const { data, width, pageHeight, pages, frameBytes } = frames;
+  const outFrameBytes = size * size * 4;
+  const out = Buffer.alloc(outFrameBytes * pages);
+  for (let p = 0; p < pages; p += 1) {
+    const frameBuf = data.subarray(p * frameBytes, (p + 1) * frameBytes);
+    const rendered = await sharp(frameBuf, { raw: { width, height: pageHeight, channels: 4 } })
+      .extract(region)
+      .resize(size, size, { fit, background: { r: 0, g: 0, b: 0, alpha: 0 } })
+      .ensureAlpha()
+      .raw()
+      .toBuffer();
+    rendered.copy(out, p * outFrameBytes);
+  }
+  return out;
+}
+
+async function encodeStickerRaw(raw, size, frames, quality) {
+  const sharp = await getSharp();
+  const animated = frames.pages > 1;
+  return await sharp(raw, {
+    raw: {
+      width: size,
+      height: size * frames.pages,
+      channels: 4,
+      ...(animated ? { pageHeight: size } : {}),
+    },
+  })
+    .webp({ quality, effort: 4, ...(animated ? { loop: 0, delay: frames.delay } : {}) })
+    .toBuffer();
+}
+
+// Recodifica bajando calidad (y escala si es animado) hasta entrar bajo los límites de WhatsApp
+async function buildEditedSticker(frames, region, fit) {
+  const animated = frames.pages > 1;
+  const hardLimit = CONFIG.webpHardLimitBytes;
+  const target = CONFIG.maxWebpBytes > 0 ? CONFIG.maxWebpBytes : hardLimit;
+  const sizes = animated ? [512, 448, 384, 320, 256] : [512];
+  const qualities = animated
+    ? [80, 65, 50, 38, 28]
+    : [Math.max(WEBP_TUNING.staticQuality, 50), 65, 50, 35];
+
+  let smallest = null;
+  for (let si = 0; si < sizes.length; si += 1) {
+    const size = sizes[si];
+    const raw = await renderStickerFrames(frames, region, size, fit);
+    let lastLen = 0;
+    for (let qi = 0; qi < qualities.length; qi += 1) {
+      const quality = qualities[qi];
+      const encoded = await encodeStickerRaw(raw, size, frames, quality);
+      if (target > 0 && encoded.length > target) {
+        if (!smallest || encoded.length < smallest) smallest = encoded.length;
+        lastLen = encoded.length;
+        // Muy por encima del tope: salta un escalón de calidad para no perder tiempo
+        if (encoded.length > target * 2 && qi + 2 < qualities.length) qi += 1;
+        continue;
+      }
+      const tagged = await addStickerExif(encoded, CONFIG.packName, CONFIG.authorName);
+      if (hardLimit > 0 && tagged.length > hardLimit) {
+        if (!smallest || tagged.length < smallest) smallest = tagged.length;
+        continue;
+      }
+      return { buffer: tagged, width: size, height: size, quality, pages: frames.pages, isAnimated: animated };
+    }
+    // Si ni la calidad mínima se acercó al tope, salta una escala
+    if (lastLen > target * 1.6 && si + 2 < sizes.length) si += 1;
+  }
+  const err = new Error('STICKER_TOO_HEAVY');
+  err.smallestBytes = smallest;
+  throw err;
+}
+
+async function sendPlainSticker(sock, jid, quotedMsg, { webpBuffer, isAnimated, width, height }) {
+  if (isGroupJid(jid)) {
+    await warmGroupMetadata(sock, jid);
+  }
+  const stickerMedia = await prepareWAMessageMedia(
+    { sticker: webpBuffer },
+    uploadOptions(sock)
+  );
+  const genOptions = { userJid: sock.user.id };
+  if (CONFIG.quoteReply && quotedMsg) {
+    genOptions.quoted = quotedMsg;
+  }
+  const waMsg = generateWAMessageFromContent(
+    jid,
+    {
+      stickerMessage: {
+        ...stickerMedia.stickerMessage,
+        mimetype: 'image/webp',
+        isAnimated,
+        width,
+        height,
+        stickerSentTs: Date.now(),
+        isAvatar: false,
+        isAiSticker: false,
+        isLottie: false,
+      },
+    },
+    genOptions
+  );
+  trackSentMessageId(waMsg.key.id);
+  await sock.relayMessage(jid, waMsg.message, { messageId: waMsg.key.id });
+}
+
+// mode: 'square' (/r1–/r5 sobre sticker) o 'border' (/borde)
+async function handleStickerEditJob(msg, commandName, commandSpec, media, mode, ackPromise = null) {
+  const startedAt = Date.now();
+  await refreshExternalConfig();
+  const sock = await waitForActiveSock();
+  if (!sock) {
+    logLine('WARN', `[DESCARTADO] Sin conexión activa para ${commandName}`);
+    return;
+  }
+
+  const jid = msg.key.remoteJid;
+  if (!ackPromise) {
+    await markMessageReadIfPrivate(sock, msg);
+  }
+
+  if (!media) {
+    const p = parseCommandPrefix(commandName)?.prefix || CONFIG.commandPrefixes[0] || '/';
+    await sendQueue.enqueue(() => sendHumanTextReply(
+      sock,
+      jid,
+      msg,
+      `Usa *${commandName}* respondiendo a un *sticker* (estático o animado) o enviando/respondiendo a una *imagen*.\nQuita los bordes blancos y lo devuelve como sticker 512×512.\n\nPara recorte cuadrado de stickers usa *${p}r1*–*${p}r5*.`
+    ));
+    return;
+  }
+
+  if (!ackPromise) {
+    await sock.sendPresenceUpdate('composing', jid).catch(() => {});
+  }
+  const delayPromise = sleep(randomBetween(
+    CONFIG.minReplyDelayMs,
+    CONFIG.minReplyDelayMs + CONFIG.extraRandomDelayMs
+  ));
+
+  activeJobsByChat.set(jid, (activeJobsByChat.get(jid) || 0) + 1);
+
+  try {
+    const rawBuffer = await downloadBuffer(sock, media.source.key, media.source.message);
+    const frames = await decodeStickerFrames(rawBuffer, { animated: media.mediaType === 'sticker' });
+
+    let region;
+    let fit;
+    if (mode === 'square') {
+      const box = findStableContentBox(frames, 'transparent');
+      region = squareRegionFromBox(box, commandSpec.yFactor ?? 0.5);
+      fit = 'fill';
+    } else {
+      region = findStableContentBox(frames, 'white-border');
+      fit = 'contain';
+    }
+
+    const result = await buildEditedSticker(frames, region, fit);
+
+    await waitAfterAck(ackPromise, delayPromise);
+    const sendSock = (await waitForActiveSock()) || sock;
+    await sendQueue.enqueue(() => sendPlainSticker(sendSock, jid, msg, {
+      webpBuffer: result.buffer,
+      isAnimated: result.isAnimated,
+      width: result.width,
+      height: result.height,
+    }));
+
+    logLine(
+      'INFO',
+      `[OK] [${jobTag(msg)}] ${commandName} (${commandSpec.label}) -> ${jid} | ${media.mediaType} ${frames.width}x${frames.pageHeight}${frames.pages > 1 ? ` · ${frames.pages} frames` : ''} | región ${region.width}x${region.height}@${region.left},${region.top} -> ${result.width}x${result.height} q${result.quality} | ${(result.buffer.length / 1024).toFixed(0)} KB | ${formatJobTiming(msg, startedAt)}`
+    );
+  } catch (err) {
+    const message = err?.message || String(err);
+    let userMsg = mode === 'square'
+      ? 'No pude recortar ese sticker. Revisa que no esté corrupto.'
+      : 'No pude quitar los bordes. Revisa que el archivo no esté corrupto.';
+    if (message === 'STICKER_TOO_HEAVY') {
+      userMsg = `El sticker resultante no entra bajo el límite de ${(CONFIG.webpHardLimitBytes / 1024).toFixed(0)} KB incluso con compresión máxima.`;
+    } else if (message === 'STICKER_TOO_MANY_FRAMES') {
+      userMsg = 'Ese sticker animado es demasiado grande para procesarlo.';
+    }
+    logLine('ERR', `[STICKER EDIT ERROR] [${jobTag(msg)}] ${commandName}:`, err?.stack || message);
+    await waitAfterAck(ackPromise, delayPromise);
+    const replySock = activeSock || sock;
+    await sendQueue.enqueue(async () => {
+      const sent = await replySock.sendMessage(jid, { text: userMsg }, { quoted: msg }).catch(() => null);
+      trackSentMessageId(sent?.key?.id);
+    });
+  } finally {
+    const current = activeJobsByChat.get(jid) || 1;
+    const next = current - 1;
+    if (next <= 0) {
+      activeJobsByChat.delete(jid);
+      await (activeSock || sock).sendPresenceUpdate('paused', jid).catch(() => {});
+    } else {
+      activeJobsByChat.set(jid, next);
+    }
+  }
+}
+
+let activeSock = null;
+let isSocketOpen = false;
+let isStarting = false;
+let reconnectTimer = null;
+let reconnectAttempts = 0;
+let cachedWaVersion = null;
+let authStateCache = null;
+
+async function waitForActiveSock(timeoutMs = 15000) {
+  if (activeSock && isSocketOpen) return activeSock;
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    if (activeSock && isSocketOpen) return activeSock;
+    await sleep(500);
+  }
+  return activeSock;
+}
+
+async function resolveWaVersion() {
+  if (cachedWaVersion) return cachedWaVersion;
+  try {
+    if (typeof fetchLatestWaWebVersion === 'function') {
+      const res = await fetchLatestWaWebVersion();
+      if (res?.version) {
+        cachedWaVersion = res.version;
+        return cachedWaVersion;
+      }
+    }
+  } catch {}
+  try {
+    const res = await fetchLatestBaileysVersion();
+    if (res?.version) {
+      cachedWaVersion = res.version;
+      return cachedWaVersion;
+    }
+  } catch {}
+  return undefined;
+}
+
+function scheduleReconnect() {
+  if (reconnectTimer) return;
+  const delayMs = Math.min(30000, 4000 * Math.pow(2, Math.min(reconnectAttempts, 3)));
+  reconnectAttempts += 1;
+  reconnectTimer = setTimeout(() => {
+    reconnectTimer = null;
+    startBot().catch((err) => {
+      logThrottled('ERR', 'reconnect-fail', `[RECONEXIÓN ERROR] ${err?.message || err}`);
+      scheduleReconnect();
+    });
+  }, delayMs);
+}
+
+async function startBot() {
+  if (isStarting) return;
+  isStarting = true;
+
+  try {
+    if (activeSock) {
+      try {
+        activeSock.ev.removeAllListeners();
+        activeSock.ws?.close();
+      } catch {}
+      activeSock = null;
+      isSocketOpen = false;
+    }
+
+    if (!authStateCache) {
+      authStateCache = await useMultiFileAuthState(CONFIG.authDir);
+    }
+    const { state, saveCreds } = authStateCache;
+    const version = await resolveWaVersion();
+
+    const sock = makeWASocket({
+      ...(version ? { version } : {}),
+      logger,
+      auth: {
+        creds: state.creds,
+        keys: makeCacheableSignalKeyStore(state.keys, logger),
+      },
+      browser: Browsers.ubuntu('Chrome'),
+      markOnlineOnConnect: false,
+      syncFullHistory: false,
+      shouldSyncHistoryMessage: () => false,
+      maxMsgRetryCount: 2,
+      shouldIgnoreJid,
+      msgRetryCounterCache,
+      cachedGroupMetadata: async (jid) => groupMetaCache.get(normalizeGroupJid(jid)),
+      printQRInTerminal: false,
+    });
+
+    activeSock = sock;
+    sock.ev.on('creds.update', saveCreds);
+    sock.ev.on('group-participants.update', (update) => {
+      if (update?.id) groupMetaCache.del(normalizeGroupJid(update.id));
+    });
+    sock.ev.on('groups.update', (updates) => {
+      if (!Array.isArray(updates)) return;
+      for (const g of updates) {
+        if (g?.id) groupMetaCache.del(normalizeGroupJid(g.id));
+      }
+    });
+
+    let pairingRequested = false;
+
+    sock.ev.on('connection.update', async (update) => {
+      if (sock !== activeSock) return;
+      const { connection, lastDisconnect, qr } = update;
+
+      if (qr && !CONFIG.usePairingCode) {
+        qrcode.generate(qr, { small: true });
+      }
+
+      if (
+        CONFIG.usePairingCode &&
+        !sock.authState.creds.registered &&
+        !pairingRequested &&
+        (connection === 'connecting' || Boolean(qr))
+      ) {
+        pairingRequested = true;
+        if (!CONFIG.botNumber) {
+          logLine('ERR', '[CONFIG] Falta BOT_NUMBER en el archivo .env (número del bot con código de país, solo dígitos). Copia .env.example a .env y complétalo.');
+          return;
+        }
+        try {
+          await sleep(2500);
+          const code = await sock.requestPairingCode(CONFIG.botNumber);
+          const formatted = code?.match(/.{1,4}/g)?.join('-') || code;
+          console.log(`\n[VINCULACIÓN] Ingresa este código en WhatsApp (${CONFIG.botNumber}): ${formatted}\n`);
+        } catch (err) {
+          pairingRequested = false;
+          console.error('[ERROR PAIRING CODE]', err?.message || err);
+        }
+      }
+
+      if (connection === 'open') {
+        isSocketOpen = true;
+        reconnectAttempts = 0;
+        logLine(
+          'INFO',
+          `[CONECTADO] Bot activo (${CONFIG.botNumber}) | Privado: ${CONFIG.privateOnlyOwnerAndSelf ? 'solo dueño+propio' : 'todos'} | Grupos: ${CONFIG.respondInGroupsOnlySelf ? `por permiso (|permiso-on) · ${dynamicAllowedGroups.size + CONFIG.allowedGroupJids.length} habilitado(s) · ACK ${CONFIG.groupAckMode} · cooldown ${Math.round(CONFIG.groupUserCooldownMs / 1000)}s` : 'desactivado'} | Tope/min: ${CONFIG.maxStickersPerMinutePerUser || '∞'} por usuario · ${CONFIG.maxStickersPerMinuteGlobal || '∞'} total | Prefijos: ${CONFIG.commandPrefixes.join(' ')} | Comandos: /s1..6, /largo[1..6], /medio[1..6], /nitido[1..6], /loop[1..6], /fijo[1..6], /tktk, /dl, /descargar, /r1..5, /borde, /id, /help`
+        );
+      }
+
+      if (connection === 'close') {
+        isSocketOpen = false;
+        const statusCode = lastDisconnect?.error?.output?.statusCode;
+        const errMsg = lastDisconnect?.error?.message || '';
+        const shouldReconnect = statusCode !== DisconnectReason.loggedOut;
+        logThrottled(
+          'WARN',
+          `close:${statusCode}:${errMsg.slice(0, 40)}`,
+          `[DESCONECTADO] Código: ${statusCode} (${errMsg}). Reconectando: ${shouldReconnect}`
+        );
+        if (shouldReconnect) {
+          scheduleReconnect();
+        } else {
+          logLine('ERR', '[SESIÓN CERRADA] Borra ./auth_session para volver a vincular.');
+        }
+      }
+    });
+
+    sock.ev.on('messages.upsert', async ({ messages, type }) => {
+      if (sock !== activeSock || type !== 'notify') return;
+
+      for (const msg of messages) {
+        if (botSentIds.has(msg.key?.id)) continue;
+
+        const accessCheck = await isAllowedIncomingMessage(sock, msg);
+        if (!accessCheck.allowed) continue;
+
+        const jid = accessCheck.jid;
+
+        if (!msg.message) {
+          if (msg.messageStubType) {
+            logThrottled(
+              'WARN',
+              `stub:${jid}:${msg.messageStubType}`,
+              `[MENSAJE NO DESCIFRADO] ${jid} (stubType: ${msg.messageStubType})`
+            );
+          }
+          continue;
+        }
+
+        const content = unwrapMessageContent(msg.message);
+        if (!content) continue;
+
+        if (accessCheck.permissionCommand) {
+          await handlePermissionCommand(msg, jid, accessCheck.permissionCommand);
+          continue;
+        }
+
+        const text = extractCommandText(content);
+        if (!text) continue;
+
+        await refreshExternalConfig();
+
+        const parsedPrefix = parseCommandPrefix(text);
+        if (!parsedPrefix) continue;
+
+        const tokens = text.split(/\s+/);
+        const normalizedTokens = [parsedPrefix.normalizedCommand, ...tokens.slice(1)];
+        const firstToken = parsedPrefix.normalizedCommand;
+        const displayFirstToken = parsedPrefix.rawCommand;
+        const secondToken = normalizedTokens[1]?.toLowerCase();
+
+        if (!isKnownCommand(firstToken)) continue;
+
+        // Anti-ban: cooldown por usuario en grupos (cuenta propia y dueño exentos)
+        if (accessCheck.isGroup && !(await isExemptFromGroupCooldown(sock, msg))) {
+          if (!passesGroupUserCooldown(jid, msg)) {
+            logThrottled('INFO', `cooldown:${jid}:${msg.key.participant}`, `[COOLDOWN] Ignorado ${displayFirstToken} de ${msg.key.participant || '?'} en ${jid}`);
+            continue;
+          }
+        }
+
+        // Anti-ban: tope de cola (la cuenta propia queda exenta)
+        const isLightCommand = ['/id', '/gid', '/help', '/ayuda'].includes(firstToken);
+        if (
+          !isLightCommand
+          && !msg.key.fromMe
+          && CONFIG.maxPendingQueue > 0
+          && processingQueue.pendingCount >= CONFIG.maxPendingQueue
+        ) {
+          logLine('WARN', `[COLA LLENA] [${jobTag(msg)}] Ignorado ${displayFirstToken} de ${jid} (pendientes: ${processingQueue.pendingCount})`);
+          notifyLimitOnce(msg, jid);
+          continue;
+        }
+
+        // Anti-ban: tope de stickers/trabajos por minuto (por usuario y total del bot)
+        if (!isLightCommand) {
+          const limit = await checkPerMinuteLimits(sock, msg, jid, accessCheck.isGroup);
+          if (!limit.ok) {
+            logThrottled(
+              'WARN',
+              `rate:${limit.reason}:${limit.userKey}`,
+              `[LIMITE/MIN] [${jobTag(msg)}] Ignorado ${displayFirstToken} de ${limit.userKey} en ${jid} (${limit.reason})`
+            );
+            notifyLimitOnce(msg, jid);
+            continue;
+          }
+        }
+
+        if (firstToken === '/id' || firstToken === '/gid') {
+          ackQueue.enqueue(async () => {
+            const active = await waitForActiveSock();
+            if (!active) return;
+            await markMessageReadIfPrivate(active, msg);
+            await sendHumanTextReply(active, jid, msg, jid);
+          });
+          continue;
+        }
+
+        if (firstToken === '/help' || firstToken === '/ayuda') {
+          ackQueue.enqueue(async () => {
+            const active = await waitForActiveSock();
+            if (!active) return;
+            await markMessageReadIfPrivate(active, msg);
+            await sendHumanTextReply(active, jid, msg, buildHelpText({ isSelf: msg.key.fromMe === true }));
+          });
+          continue;
+        }
+
+        const tiktokCmd = parseTikTokCommand(msg, content, text, normalizedTokens);
+        if (tiktokCmd) {
+          tiktokCmd.commandName = `${parsedPrefix.prefix}${tiktokCmd.commandName.slice(1)}`;
+          const queuePos = processingQueue.activeCount + processingQueue.pendingCount + 1;
+          const ackPromise = tiktokCmd.url
+            ? scheduleAckReply(msg, buildAckText(tiktokCmd.commandName, tiktokCmd.commandSpec, 'tiktok', null, queuePos))
+            : null;
+          logLine(
+            'INFO',
+            `[COLA] [${jobTag(msg)}] ${tiktokCmd.commandName} (${tiktokCmd.commandSpec.label}) de ${jid}${msg.key.fromMe ? ' (propio)' : ''} (posición: ${queuePos})`
+          );
+          processingQueue.enqueue(() => handleTikTokStickerJob(msg, tiktokCmd, ackPromise));
+          continue;
+        }
+
+        if (firstToken === '/dl' || firstToken === '/descargar') {
+          const textUrl = extractSupportedVideoUrl(text);
+          let parsed = textUrl ? { url: textUrl.url, platform: textUrl.platform, commandName: displayFirstToken } : null;
+          if (!parsed) {
+            const quoted = getQuotedContext(content);
+            const quotedText = extractCommandText(quoted?.quotedMessage);
+            const quotedCaption = quoted?.quotedMessage?.documentMessage?.caption;
+            const quotedUrl = extractSupportedVideoUrl(quotedText) || extractSupportedVideoUrl(quotedCaption);
+            if (quotedUrl) parsed = { url: quotedUrl.url, platform: quotedUrl.platform, commandName: displayFirstToken };
+          }
+          const queuePos = processingQueue.activeCount + processingQueue.pendingCount + 1;
+          let ackPromise = null;
+          if (!parsed) {
+            ackQueue.enqueue(async () => {
+              const activeSock2 = await waitForActiveSock();
+              if (!activeSock2) return;
+              await markMessageReadIfPrivate(activeSock2, msg);
+              await sendHumanTextReply(
+                activeSock2,
+                jid,
+                msg,
+                `Uso: ${displayFirstToken} <enlace> (o responde a un mensaje con enlace usando ${displayFirstToken}). Plataformas: TikTok, X/Twitter, YouTube, Instagram, Facebook, Reddit, Pinterest.`
+              );
+            });
+            continue;
+          }
+          ackPromise = scheduleAckReply(
+            msg,
+            `Recibido (${displayFirstToken} · ${parsed.platform}). Descargando video en buena calidad...${queuePos > 1 ? ` En cola (#${queuePos})` : ''}`
+          );
+          logLine(
+            'INFO',
+            `[COLA] [${jobTag(msg)}] ${displayFirstToken} (${parsed.platform}) de ${jid}${msg.key.fromMe ? ' (propio)' : ''} (posición: ${queuePos})`
+          );
+          processingQueue.enqueue(() => handleVideoDownloadJob(msg, parsed, ackPromise));
+          continue;
+        }
+
+        const borderSpec = BORDER_COMMANDS[firstToken];
+        if (borderSpec) {
+          const media = resolveBorderMediaSource(msg, content);
+          const queuePosB = processingQueue.activeCount + processingQueue.pendingCount + 1;
+          const ackPromise = media
+            ? scheduleAckReply(msg, buildAckText(displayFirstToken, borderSpec, 'border', media, queuePosB))
+            : null;
+          logLine(
+            'INFO',
+            `[COLA] [${jobTag(msg)}] ${displayFirstToken} (${media?.mediaType || 'sin medio'}) de ${jid}${msg.key.fromMe ? ' (propio)' : ''} (posición: ${queuePosB})`
+          );
+          processingQueue.enqueue(() => handleStickerEditJob(msg, displayFirstToken, borderSpec, media, 'border', ackPromise));
+          continue;
+        }
+
+        const loopCmd = parseLoopCommand(normalizedTokens);
+
+        let longKey = firstToken;
+        if (
+          /^\/largo[1-6]?$/.test(firstToken)
+          && (secondToken === 'n' || secondToken === 'nitido' || secondToken === 'nítido')
+        ) {
+          longKey = `/nitido${firstToken.slice(6)}`;
+        }
+
+        const stickerCommandName = loopCmd
+          ? loopCmd.commandName
+          : (COMMANDS[firstToken] ? firstToken : longKey);
+        const displayStickerCommand = `${parsedPrefix.prefix}${stickerCommandName.slice(1)}`;
+        const stickerSpec = loopCmd?.commandSpec || COMMANDS[firstToken] || LONG_STICKER_COMMANDS[longKey];
+        const staticSpec = STATIC_STICKER_COMMANDS[firstToken];
+        const cropSpec = CROP_COMMANDS[firstToken];
+        if (!stickerSpec && !staticSpec && !cropSpec) {
+          continue;
+        }
+
+        const queuePos = processingQueue.activeCount + processingQueue.pendingCount + 1;
+        if (staticSpec) {
+          const resolved = resolveStaticStickerAction(msg, content, secondToken);
+          if (resolved.action === 'delete-cover') {
+            logLine('INFO', `[COLA] [${jobTag(msg)}] ${displayFirstToken} borrar portada de ${jid}${msg.key.fromMe ? ' (propio)' : ''}`);
+            processingQueue.enqueue(() => handleDeleteStaticCoverJob(msg, displayFirstToken));
+          } else if (resolved.action === 'save-cover') {
+            logLine('INFO', `[COLA] [${jobTag(msg)}] ${displayFirstToken} guardar portada (${staticSpec.label}) de ${jid}${msg.key.fromMe ? ' (propio)' : ''} (posición: ${queuePos})`);
+            processingQueue.enqueue(() => handleSaveStaticCoverJob(msg, resolved.imageSource, displayFirstToken, staticSpec));
+          } else {
+            const canAck = resolved.sources
+              && (resolved.sources.mode !== 'saved-image+audio' || Boolean(await readSavedStaticCover(getCoverOwnerKey(msg))));
+            const ackPromise = canAck
+              ? scheduleAckReply(msg, buildAckText(displayFirstToken, staticSpec, 'sticker', resolved.sources, queuePos))
+              : null;
+            logLine(
+              'INFO',
+              `[COLA] [${jobTag(msg)}] ${displayFirstToken} (${staticSpec.label}) de ${jid}${msg.key.fromMe ? ' (propio)' : ''} (posición: ${queuePos})`
+            );
+            processingQueue.enqueue(() => handleStickerJob(msg, content, displayFirstToken, staticSpec, ackPromise, resolved.sources));
+          }
+        } else if (stickerSpec) {
+          const sources = resolveMediaSources(msg, content);
+          const ackPromise = sources
+            ? scheduleAckReply(msg, buildAckText(displayStickerCommand, stickerSpec, 'sticker', sources, queuePos))
+            : null;
+          logLine(
+            'INFO',
+            `[COLA] [${jobTag(msg)}] ${displayStickerCommand} (${stickerSpec.label}) de ${jid}${msg.key.fromMe ? ' (propio)' : ''} (posición: ${queuePos})`
+          );
+          processingQueue.enqueue(() => handleStickerJob(msg, content, displayStickerCommand, stickerSpec, ackPromise, sources));
+        } else {
+          const media = resolveCropMediaSource(msg, content);
+          const ackPromise = media
+            ? scheduleAckReply(msg, buildAckText(displayFirstToken, cropSpec, 'crop', media, queuePos))
+            : null;
+          logLine(
+            'INFO',
+            `[COLA] [${jobTag(msg)}] ${displayFirstToken} (${cropSpec.label}) de ${jid}${msg.key.fromMe ? ' (propio)' : ''} (posición: ${queuePos})`
+          );
+          if (media?.mediaType === 'sticker') {
+            processingQueue.enqueue(() => handleStickerEditJob(msg, displayFirstToken, cropSpec, media, 'square', ackPromise));
+          } else {
+            processingQueue.enqueue(() => handleCropMediaJob(msg, content, displayFirstToken, cropSpec, ackPromise, media));
+          }
+        }
+      }
+    });
+  } finally {
+    isStarting = false;
+  }
+}
+
+// Cierre limpio (Ctrl+C, cerrar consola, apagado): cierra el WebSocket y deja terminar
+// las escrituras pendientes de credenciales para no dañar ./auth_session.
+let isShuttingDown = false;
+function registerShutdownHandlers() {
+  const shutdown = async (signal) => {
+    if (isShuttingDown) return;
+    isShuttingDown = true;
+    logLine('INFO', `[APAGADO] Señal ${signal} recibida, cerrando conexión...`);
+    if (reconnectTimer) {
+      clearTimeout(reconnectTimer);
+      reconnectTimer = null;
+    }
+    try {
+      isSocketOpen = false;
+      activeSock?.ev?.removeAllListeners?.('connection.update');
+      activeSock?.ws?.close();
+    } catch {}
+    // Margen para que terminen de escribirse creds/keys y allowed_groups.json
+    await Promise.race([allowedGroupsWriteChain.catch(() => {}), sleep(1500)]);
+    await sleep(800);
+    process.exit(0);
+  };
+  for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP', 'SIGBREAK']) {
+    try {
+      process.on(signal, () => { shutdown(signal); });
+    } catch {}
+  }
+}
+
+async function init() {
+  verifyAudioStickerProtoSupport();
+  await pruneOldLogs();
+  setInterval(() => pruneOldLogs(), 60 * 60 * 1000).unref();
+
+  await refreshExternalConfig(true);
+  setInterval(() => refreshExternalConfig().catch(() => {}), 10_000).unref();
+
+  await loadAllowedGroups();
+  await pruneIgnoredGroupSenderKeys();
+  registerShutdownHandlers();
+
+  await fs.rm(CONFIG.tempRoot, { recursive: true, force: true }).catch(() => {});
+  await fs.mkdir(CONFIG.tempRoot, { recursive: true });
+  await fs.mkdir(CONFIG.staticCoversDir, { recursive: true });
+
+  await startBot();
+}
+
+init().catch((err) => {
+  logLine('ERR', '[FATAL]', err?.stack || err?.message || err);
+  process.exit(1);
+});
