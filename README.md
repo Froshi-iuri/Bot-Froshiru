@@ -225,3 +225,9 @@ Si Instagram o YouTube piden iniciar sesión para algún video, exporta las cook
 | No aparece el código de vinculación | Revisa `BOT_NUMBER` y borra `auth_session/` si quedó una sesión vieja. |
 | El bot no responde en un grupo | Escribe `|permiso-on` en ese grupo desde la cuenta del bot. |
 | Para ver qué pasó con un pedido | Abre `bot.log`: cada pedido tiene una etiqueta `[xxxxxx]` que une su entrada en `[COLA]` con su resultado `[OK]`, `[SIN RESULTADO]` o el error, además del tiempo que tardó. |
+
+---
+
+## Licencia
+
+Proyecto bajo licencia [MIT](LICENSE): puedes usarlo, modificarlo y compartirlo libremente, manteniendo el aviso de copyright.
