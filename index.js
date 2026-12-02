@@ -596,6 +596,29 @@ function formatJobTiming(msg, startedAt) {
   return `⏱ proceso ${processSec}s · total ${totalSec}s`;
 }
 
+// Detalle de las pasadas de compresión (solo si hubo más de una), para ver dónde se fue el tiempo
+function logPassDetails(msg, commandName, webpResult) {
+  const details = webpResult?.passDetails;
+  if (!Array.isArray(details) || details.length < 2) return;
+  logLine('INFO', `[PASADAS] [${jobTag(msg)}] ${commandName}: ${details.map((d, i) => `${i + 1}) ${d}`).join(' | ')}`);
+}
+
+// Cronómetro por pasos: muestra en el log dónde se fue el tiempo (descarga, conversión, espera, envío)
+function createStepTimer() {
+  const steps = [];
+  let last = Date.now();
+  return {
+    mark(name) {
+      const now = Date.now();
+      steps.push(`${name} ${((now - last) / 1000).toFixed(1)}s`);
+      last = now;
+    },
+    toString() {
+      return steps.length > 0 ? `pasos: ${steps.join(' · ')}` : '';
+    },
+  };
+}
+
 const botSentIds = new Set();
 function trackSentMessageId(id) {
   if (!id) return;
@@ -2156,7 +2179,15 @@ async function convertVideoToAnimatedWebp(inputPath, outputPath, commandSpec) {
   }
 
   let passes = 0;
+  // Detalle de cada pasada para el log: "320px 24fps q44 c4 → 773KB 3.9s"
+  const passDetails = [];
   const formatFps = (fps) => Number(Math.max(0.5, Math.min(fps, sourceFps)).toFixed(2));
+
+  // Estimación del peso de una pasada a partir de otra ya hecha con la misma resolución.
+  // El peso crece casi proporcional a los FPS y ~2.5 % por cada punto de calidad.
+  const estimateBytes = (base, fps, quality) => (
+    base.buffer.length * (fps / Math.max(0.5, base.fps)) * (1 + 0.025 * (quality - base.quality))
+  );
 
   const encodePass = async ({ scale, fps, quality, denoise, compressionLevel }) => {
     const cleanFps = formatFps(fps);
@@ -2165,6 +2196,7 @@ async function convertVideoToAnimatedWebp(inputPath, outputPath, commandSpec) {
       softScale: WEBP_TUNING.softScaleMaxQuality > 0 && quality <= WEBP_TUNING.softScaleMaxQuality,
     });
     passes += 1;
+    const passStartedAt = Date.now();
 
     await runFfmpeg([
       '-y',
@@ -2182,6 +2214,9 @@ async function convertVideoToAnimatedWebp(inputPath, outputPath, commandSpec) {
     ]);
 
     const buffer = await fs.readFile(outputPath);
+    passDetails.push(
+      `${scale}px ${cleanFps}fps q${quality} c${compressionLevel} → ${(buffer.length / 1024).toFixed(0)}KB ${((Date.now() - passStartedAt) / 1000).toFixed(1)}s${maxBytes > 0 && buffer.length > maxBytes ? ' (excede)' : ''}`
+    );
     return {
       buffer,
       width: scale,
@@ -2190,6 +2225,7 @@ async function convertVideoToAnimatedWebp(inputPath, outputPath, commandSpec) {
       quality,
       denoise: Boolean(denoise),
       passes,
+      passDetails,
       ...(isLoop ? { clipDuration, clipStart } : {}),
     };
   };
@@ -2300,13 +2336,16 @@ async function convertVideoToAnimatedWebp(inputPath, outputPath, commandSpec) {
           WEBP_TUNING.boostMaxQuality,
           Math.round((bestValid.quality + Math.max(bestValid.quality + 4, prevOversized.quality)) / 2)
         );
-        if (midFps > bestValid.fps + 0.3 || midQuality >= bestValid.quality + 3) {
+        // Solo vale la pena si la estimación indica que entrará bajo el tope (si no, sería una pasada perdida)
+        const fitsEstimate = estimateBytes(bestValid, midFps, midQuality) <= maxBytes * 0.95;
+        if (fitsEstimate && (midFps > bestValid.fps + 0.3 || midQuality >= bestValid.quality + 3)) {
           const midResult = await encodePass({
             scale: bestValid.width,
             fps: midFps,
             quality: midQuality,
             denoise: bestValid.denoise,
-            compressionLevel: 6,
+            // Mismo nivel configurado: el nivel 6 tardaba ~40 veces más para ~3 % menos de peso
+            compressionLevel: defaultCompression,
           });
           if (midResult.buffer.length <= maxBytes) {
             bestValid = midResult;
@@ -2348,7 +2387,7 @@ async function convertVideoToAnimatedWebp(inputPath, outputPath, commandSpec) {
         fps: curFps,
         quality: curQuality,
         denoise: true,
-        compressionLevel: 6,
+        compressionLevel: defaultCompression,
       });
     }
   }
@@ -3126,6 +3165,7 @@ async function handleStickerJob(msg, content, commandName, commandSpec, ackPromi
   // Registra este job como activo para el chat (control de presencia 'paused')
   activeJobsByChat.set(jid, (activeJobsByChat.get(jid) || 0) + 1);
 
+  const steps = createStepTimer();
   try {
     let webpResult;
     let audioResult;
@@ -3139,6 +3179,7 @@ async function handleStickerJob(msg, content, commandName, commandSpec, ackPromi
       const videoPath = path.join(jobDir, 'input.mp4');
       const rawVideo = await downloadBuffer(sock, sources.visualSource.key, sources.visualSource.message);
       await fs.writeFile(videoPath, rawVideo);
+      steps.mark(`descarga (${(rawVideo.length / (1024 * 1024)).toFixed(1)} MB)`);
 
       if (!(await hasAudioStream(videoPath))) {
         logLine('WARN', `[SIN RESULTADO] [${jobTag(msg)}] ${commandName} -> ${jid} | video sin pista de audio | ${formatJobTiming(msg, startedAt)}`);
@@ -3186,6 +3227,7 @@ async function handleStickerJob(msg, content, commandName, commandSpec, ackPromi
       const rawAudioPath = path.join(jobDir, 'input.media');
       const rawAudio = await downloadBuffer(sock, sources.audioSource.key, sources.audioSource.message);
       await fs.writeFile(rawAudioPath, rawAudio);
+      steps.mark(`descarga (${(rawAudio.length / (1024 * 1024)).toFixed(1)} MB)`);
 
       if (!(await hasAudioStream(rawAudioPath))) {
         logLine('WARN', `[SIN RESULTADO] [${jobTag(msg)}] ${commandName} -> ${jid} | audio citado inválido | ${formatJobTiming(msg, startedAt)}`);
@@ -3215,6 +3257,7 @@ async function handleStickerJob(msg, content, commandName, commandSpec, ackPromi
         fs.writeFile(imgPath, rawImage),
         fs.writeFile(rawAudioPath, rawAudio),
       ]);
+      steps.mark(`descarga (${((rawImage.length + rawAudio.length) / (1024 * 1024)).toFixed(1)} MB)`);
 
       if (!(await hasAudioStream(rawAudioPath))) {
         logLine('WARN', `[SIN RESULTADO] [${jobTag(msg)}] ${commandName} -> ${jid} | audio citado inválido | ${formatJobTiming(msg, startedAt)}`);
@@ -3250,6 +3293,8 @@ async function handleStickerJob(msg, content, commandName, commandSpec, ackPromi
       return;
     }
 
+    steps.mark('conversión');
+    logPassDetails(msg, commandName, webpResult);
     const taggedWebp = await addStickerExif(webpResult.buffer, CONFIG.packName, CONFIG.authorName);
 
     if (CONFIG.webpHardLimitBytes > 0 && taggedWebp.length > CONFIG.webpHardLimitBytes) {
@@ -3262,11 +3307,12 @@ async function handleStickerJob(msg, content, commandName, commandSpec, ackPromi
         { quoted: msg }
       );
       trackSentMessageId(sent?.key?.id);
-      logLine('WARN', `[LIMITE WEBP] ${commandName} -> ${jid} | ${(taggedWebp.length / 1024).toFixed(0)} KB (${formatVisualLogInfo(webpResult)})`);
+      logLine('WARN', `[LIMITE WEBP] [${jobTag(msg)}] ${commandName} -> ${jid} | ${(taggedWebp.length / 1024).toFixed(0)} KB (${formatVisualLogInfo(webpResult)}) | ${steps}`);
       return;
     }
 
     await waitAfterAck(ackPromise, delayPromise);
+    steps.mark('espera anti-ban');
 
     const sendSock = (await waitForActiveSock()) || sock;
     await sendQueue.enqueue(() => sendAudioSticker(sendSock, jid, msg, {
@@ -3277,13 +3323,14 @@ async function handleStickerJob(msg, content, commandName, commandSpec, ackPromi
       width: webpResult.width,
       height: webpResult.height,
     }));
+    steps.mark('envío');
 
     logLine(
       'INFO',
-      `[OK] [${jobTag(msg)}] ${commandName} (${commandSpec.label}) -> ${jid} | audio ${audioResult.duration.toFixed(1)}s | WebP ${(taggedWebp.length / 1024).toFixed(0)} KB (${formatVisualLogInfo(webpResult)}) | Audio ${(audioResult.buffer.length / 1024).toFixed(0)} KB (${audioResult.bitrateKbps}k) | ${formatJobTiming(msg, startedAt)}`
+      `[OK] [${jobTag(msg)}] ${commandName} (${commandSpec.label}) -> ${jid} | audio ${audioResult.duration.toFixed(1)}s | WebP ${(taggedWebp.length / 1024).toFixed(0)} KB (${formatVisualLogInfo(webpResult)}) | Audio ${(audioResult.buffer.length / 1024).toFixed(0)} KB (${audioResult.bitrateKbps}k) | ${formatJobTiming(msg, startedAt)} | ${steps}`
     );
   } catch (err) {
-    logLine('ERR', `[STICKER ERROR] [${jobTag(msg)}]`, err?.stack || err?.message || err);
+    logLine('ERR', `[STICKER ERROR] [${jobTag(msg)}]`, err?.stack || err?.message || err, `| ${steps}`);
     await waitAfterAck(ackPromise, delayPromise);
     const replySock = activeSock || sock;
     const sent = await replySock
@@ -3347,8 +3394,10 @@ async function handleTikTokStickerJob(msg, parsed, ackPromise = null) {
   // Registra este job como activo para el chat (control de presencia 'paused')
   activeJobsByChat.set(jid, (activeJobsByChat.get(jid) || 0) + 1);
 
+  const steps = createStepTimer();
   try {
     const media = await downloadTikTokMedia(parsed.url, jobDir);
+    steps.mark(`descarga TikTok (${media.via})`);
     const wavPath = path.join(jobDir, 'clean.wav');
     const audioPath = path.join(jobDir, 'audio.ogg');
     const webpPath = path.join(jobDir, 'sticker.webp');
@@ -3422,6 +3471,8 @@ async function handleTikTokStickerJob(msg, parsed, ackPromise = null) {
       return;
     }
 
+    steps.mark('conversión');
+    logPassDetails(msg, parsed.commandName, webpResult);
     const taggedWebp = await addStickerExif(webpResult.buffer, CONFIG.packName, CONFIG.authorName);
 
     if (CONFIG.webpHardLimitBytes > 0 && taggedWebp.length > CONFIG.webpHardLimitBytes) {
@@ -3434,11 +3485,12 @@ async function handleTikTokStickerJob(msg, parsed, ackPromise = null) {
         { quoted: msg }
       );
       trackSentMessageId(sent?.key?.id);
-      logLine('WARN', `[LIMITE WEBP TIKTOK] ${parsed.commandName} -> ${jid} | ${(taggedWebp.length / 1024).toFixed(0)} KB (${formatVisualLogInfo(webpResult)})`);
+      logLine('WARN', `[LIMITE WEBP TIKTOK] [${jobTag(msg)}] ${parsed.commandName} -> ${jid} | ${(taggedWebp.length / 1024).toFixed(0)} KB (${formatVisualLogInfo(webpResult)}) | ${steps}`);
       return;
     }
 
     await waitAfterAck(ackPromise, delayPromise);
+    steps.mark('espera anti-ban');
 
     const sendSock = (await waitForActiveSock()) || sock;
     await sendQueue.enqueue(() => sendAudioSticker(sendSock, jid, msg, {
@@ -3449,13 +3501,14 @@ async function handleTikTokStickerJob(msg, parsed, ackPromise = null) {
       width: webpResult.width,
       height: webpResult.height,
     }));
+    steps.mark('envío');
 
     logLine(
       'INFO',
-      `[OK] [${jobTag(msg)}] ${parsed.commandName} (${parsed.commandSpec.label} · ${media.via}) -> ${jid} | audio ${audioResult.duration.toFixed(1)}s | WebP ${(taggedWebp.length / 1024).toFixed(0)} KB (${formatVisualLogInfo(webpResult)}) | Audio ${(audioResult.buffer.length / 1024).toFixed(0)} KB (${audioResult.bitrateKbps}k) | ${formatJobTiming(msg, startedAt)}`
+      `[OK] [${jobTag(msg)}] ${parsed.commandName} (${parsed.commandSpec.label} · ${media.via}) -> ${jid} | audio ${audioResult.duration.toFixed(1)}s | WebP ${(taggedWebp.length / 1024).toFixed(0)} KB (${formatVisualLogInfo(webpResult)}) | Audio ${(audioResult.buffer.length / 1024).toFixed(0)} KB (${audioResult.bitrateKbps}k) | ${formatJobTiming(msg, startedAt)} | ${steps}`
     );
   } catch (err) {
-    logLine('ERR', `[TIKTOK ERROR] [${jobTag(msg)}]`, err?.stack || err?.message || err);
+    logLine('ERR', `[TIKTOK ERROR] [${jobTag(msg)}]`, err?.stack || err?.message || err, `| ${steps}`);
     await waitAfterAck(ackPromise, delayPromise);
     const replySock = activeSock || sock;
     const sent = await replySock

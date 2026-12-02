@@ -113,7 +113,8 @@ export default {
     // Calidad de stickers estáticos (/fijo e imagen+audio), de 1 a 100
     staticQuality: 80,
 
-    // Esfuerzo de compresión de libwebp (0 = rápido/pesado, 6 = máximo ahorro)
+    // Esfuerzo de compresión de libwebp (0 = rápido/pesado, 6 = máximo ahorro). Se usa en todas las pasadas.
+    // Recomendado 4. ¡Ojo! En stickers animados el 6 tarda unas 40 veces más para apenas ~3 % menos de peso.
     compressionLevelNormal: 4,
     compressionLevelLong: 4,
 
