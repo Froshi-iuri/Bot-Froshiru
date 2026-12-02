@@ -223,6 +223,9 @@ Si Instagram o YouTube piden iniciar sesión para algún video, exporta las cook
 | `'ffmpeg' no se reconoce` o `spawn ffmpeg ENOENT` | FFmpeg no está instalado o no está en el PATH. Reinstálalo y reinicia la terminal. |
 | `/dl` o `/tktk` fallan siempre | Actualiza yt-dlp: `yt-dlp -U` (o `python3 -m pip install -U yt-dlp`). |
 | No aparece el código de vinculación | Revisa `BOT_NUMBER` y borra `auth_session/` si quedó una sesión vieja. |
+| `[YA ABIERTO] Ya hay otra copia del bot corriendo` | El bot ya está abierto en otra ventana o en segundo plano. Ciérralo antes de abrir otro: dos copias con la misma sesión se desconectan entre sí (error 440 "conflict"). |
+| `Código: 440 (Stream Errored (conflict))` | Hay dos copias del bot abiertas, o la misma sesión está en otro programa. Deja solo una. |
+| `Código: 503` o `stream errored out` de vez en cuando | Caídas normales del lado de WhatsApp; el bot se reconecta solo. |
 | El bot no responde en un grupo | Escribe `|permiso-on` en ese grupo desde la cuenta del bot. |
 | Para ver qué pasó con un pedido | Abre `bot.log`: cada pedido tiene una etiqueta `[xxxxxx]` que une su entrada en `[COLA]` con su resultado `[OK]`, `[SIN RESULTADO]` o el error, además del tiempo que tardó. |
 

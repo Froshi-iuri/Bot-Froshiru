@@ -2,6 +2,7 @@ import crypto from 'node:crypto';
 import { execFile } from 'node:child_process';
 import dns from 'node:dns';
 import fs from 'node:fs/promises';
+import net from 'node:net';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
@@ -4340,6 +4341,65 @@ async function startBot() {
   }
 }
 
+// Una sola copia del bot: dos copias con la misma sesión se expulsan entre sí (error 440 "conflict").
+// Se usa un puerto local como candado; Windows/Linux lo liberan solos si el bot se cierra o se cae.
+const SINGLE_INSTANCE_PORT = Number.parseInt(process.env.BOT_LOCK_PORT || '47391', 10) || 47391;
+let singleInstanceServer = null;
+
+function acquireSingleInstanceLock() {
+  return new Promise((resolve) => {
+    const server = net.createServer();
+    server.once('error', (err) => {
+      if (err?.code === 'EADDRINUSE') {
+        resolve(false);
+      } else {
+        // Otro problema con el puerto: no se bloquea el arranque por eso
+        console.warn(`[AVISO] No se pudo comprobar si hay otra copia del bot (${err?.code || err?.message}).`);
+        resolve(true);
+      }
+    });
+    server.listen({ port: SINGLE_INSTANCE_PORT, host: '127.0.0.1', exclusive: true }, () => {
+      server.unref();
+      singleInstanceServer = server;
+      resolve(true);
+    });
+  });
+}
+
+// Errores que Baileys deja sin atrapar cuando la conexión se cae a mitad de un envío
+// ("Connection Closed", 428, etc.). Antes cerraban el bot; ahora se registran y el bot se reconecta solo.
+function isConnectionError(err) {
+  const code = err?.output?.statusCode;
+  const msg = String(err?.message || err || '');
+  return Boolean(err?.isBoom)
+    || [408, 428, 440, 500, 503, 515].includes(code)
+    || /Connection (Closed|Lost|Terminated)|Timed Out|stream errored|ECONNRESET|ETIMEDOUT|EPIPE|socket hang up/i.test(msg);
+}
+
+function registerCrashGuards() {
+  process.on('unhandledRejection', (reason) => {
+    const tag = isConnectionError(reason) ? 'conexión' : 'general';
+    logThrottled(
+      'ERR',
+      `unhandled:${String(reason?.message || reason).slice(0, 60)}`,
+      `[ERROR NO ATRAPADO · ${tag}] ${reason?.message || reason} (el bot sigue funcionando)`
+    );
+  });
+  process.on('uncaughtException', (err) => {
+    if (isConnectionError(err)) {
+      logThrottled(
+        'ERR',
+        `uncaught:${String(err?.message).slice(0, 60)}`,
+        `[ERROR NO ATRAPADO · conexión] ${err?.message} (el bot sigue funcionando)`
+      );
+      return;
+    }
+    // Un error desconocido puede dejar el bot en mal estado: mejor cerrar y que el lanzador lo reabra
+    logLine('ERR', '[FATAL]', err?.stack || err?.message || err);
+    process.exit(1);
+  });
+}
+
 // Cierre limpio (Ctrl+C, cerrar consola, apagado): cierra el WebSocket y deja terminar
 // las escrituras pendientes de credenciales para no dañar ./auth_session.
 let isShuttingDown = false;
@@ -4370,6 +4430,15 @@ function registerShutdownHandlers() {
 }
 
 async function init() {
+  if (!(await acquireSingleInstanceLock())) {
+    const msg = '[YA ABIERTO] Ya hay otra copia del bot corriendo (puede estar oculta por el arranque automático). '
+      + 'Ciérrala primero (por ejemplo con autoarranque\\detener-bot.cmd) y vuelve a intentar. '
+      + 'Dos copias a la vez se desconectan entre sí (error 440).';
+    console.error(msg);
+    await fs.appendFile(LOG_FILE, `[${new Date().toISOString()}] [WARN] ${msg}\n`).catch(() => {});
+    process.exit(2);
+  }
+  registerCrashGuards();
   verifyAudioStickerProtoSupport();
   await pruneOldLogs();
   setInterval(() => pruneOldLogs(), 60 * 60 * 1000).unref();
