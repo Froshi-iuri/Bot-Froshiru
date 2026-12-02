@@ -999,7 +999,10 @@ async function isAllowedIncomingMessage(sock, msg) {
         : { allowed: false, isGroup: true, jid };
     }
 
-    // Grupo habilitado: responde a todos los miembros (incluido fromMe). Si no, ignora a todos.
+    // La propia cuenta del bot siempre puede usarlo en cualquier grupo.
+    if (msg.key?.fromMe === true) return { allowed: true, isGroup: true, jid };
+
+    // Los demás miembros solo en grupos habilitados (|permiso-on o allowedGroupJids).
     return { allowed: isGroupEnabled(jid), isGroup: true, jid };
   }
 
@@ -2691,10 +2694,10 @@ async function handlePermissionCommand(msg, jid, action) {
 
   const stillEnabledByConfig = action === 'off' && isGroupEnabled(jid);
   const replyText = action === 'on'
-    ? '✅ Bot activado en este grupo.'
+    ? '✅ Bot activado en este grupo para todos los miembros.'
     : stillEnabledByConfig
       ? '⛔ Desactivado aquí, pero este grupo sigue en allowedGroupJids de bot.config.js.'
-      : '⛔ Bot desactivado en este grupo.';
+      : '⛔ Bot desactivado para los demás miembros de este grupo.';
 
   logLine('INFO', `[PERMISOS] ${action === 'on' ? 'Activado' : 'Desactivado'} en ${jid} (grupos dinámicos: ${dynamicAllowedGroups.size})`);
 

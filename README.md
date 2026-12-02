@@ -151,10 +151,10 @@ También puedes responder a un mensaje que tenga el enlace escribiendo solo `/tk
 
 ## 6. Usar el bot en grupos
 
-Por seguridad, el bot **no responde en ningún grupo** hasta que lo actives:
-
-- `|permiso-on` → activa el bot en ese grupo (para todos los miembros).
-- `|permiso-off` → lo desactiva.
+- **La cuenta del bot** puede usarlo en **cualquier grupo**, siempre.
+- **Los demás miembros** solo pueden usarlo en los grupos que actives:
+  - `|permiso-on` → activa el bot en ese grupo para todos los miembros.
+  - `|permiso-off` → lo desactiva (la cuenta del bot sigue pudiendo usarlo).
 
 Estos dos comandos solo funcionan si los escribe **la propia cuenta del bot** y llevan el símbolo `|` al inicio. Si los escribe otra persona, el bot los ignora. Los grupos activados se guardan en `allowed_groups.json`.
 

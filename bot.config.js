@@ -16,9 +16,10 @@ export default {
   },
 
   access: {
-    // true = grupos activos por permiso: el bot solo responde en grupos habilitados
-    // con |permiso-on (escrito desde la propia cuenta del bot) o listados en allowedGroupJids.
-    // En un grupo habilitado responde a TODOS los miembros; en los demás ignora a todos.
+    // true = grupos activos por permiso:
+    //   - La propia cuenta del bot puede usarlo en CUALQUIER grupo.
+    //   - Los demás miembros solo en grupos habilitados con |permiso-on
+    //     (escrito desde la cuenta del bot) o listados en allowedGroupJids.
     // Los grupos habilitados con |permiso-on se guardan en ./allowed_groups.json.
     // false = ignora todos los grupos por completo (ni siquiera lee |permiso-on).
     respondInGroupsOnlySelf: true,
