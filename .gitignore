@@ -4,6 +4,8 @@ auth_session/
 cookies.txt
 allowed_groups.json
 allowed_groups.json.tmp
+black_bars_chats.json
+black_bars_chats.json.tmp
 
 # Generados al usar el bot
 node_modules/

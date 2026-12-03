@@ -487,6 +487,7 @@ function buildHelpText({ isSelf = false } = {}) {
     `• *${p}loop* — bucle corto + audio completo (ej: *${p}loop 10 0:45*)`,
     `• *${p}fijo* — imagen fija + audio largo (imagen sola = guarda portada)`,
     '  Posiciones: 1 centro · 2 completo · 3-6 encuadres · 7 vertical 4:5',
+    `  Agrega *-border* para quitar bordes negros (ej: *${p}s1-border*, *${p}largo-border*)`,
     '',
     '*📥 TikTok y descargas*',
     `• *${p}tktk enlace* — TikTok a sticker con audio`,
@@ -500,7 +501,11 @@ function buildHelpText({ isSelf = false } = {}) {
     `• *${p}help* — esta lista · *${p}id* — ID del chat`,
   ];
   if (isSelf) {
-    lines.push('', '• *|permiso-on* / *|permiso-off* — activa o desactiva el bot en un grupo');
+    lines.push(
+      '',
+      '• *|permiso-on* / *|permiso-off* — activa o desactiva el bot en un grupo',
+      `• *${p}borderoff* / *${p}borderon* — quita o deja los bordes negros de los stickers en este chat`
+    );
   }
   return lines.join('\n');
 }
@@ -920,6 +925,74 @@ function isGroupEnabled(jid) {
   const norm = normalizeGroupJid(jid);
   if (dynamicAllowedGroups.has(norm)) return true;
   return CONFIG.allowedGroupJids.some((g) => normalizeGroupJid(g) === norm);
+}
+
+// ---------- Bordes negros por chat (/borderoff = quitarlos automáticamente, /borderon = dejarlos) ----------
+// Solo la cuenta del bot o el dueño pueden cambiarlo, y aplica únicamente en el chat donde se escribe.
+const BLACK_BARS_CHATS_PATH = path.resolve('./black_bars_chats.json');
+const blackBarsOffChats = new Set();
+let blackBarsWriteChain = Promise.resolve();
+
+const BLACK_BARS_TOGGLE_COMMANDS = {
+  '/borderoff': 'off',
+  '/borderon': 'on',
+};
+
+// Sufijo por comando (cualquiera puede usarlo): /s1-border, /largo-border, /fijo3-border, /loop2-border 10...
+const BLACK_BARS_SUFFIX_RE = /-borders?$/;
+
+async function loadBlackBarsChats() {
+  try {
+    const parsed = JSON.parse(await fs.readFile(BLACK_BARS_CHATS_PATH, 'utf8'));
+    blackBarsOffChats.clear();
+    if (Array.isArray(parsed)) {
+      for (const item of parsed) {
+        if (typeof item === 'string' && item.trim()) blackBarsOffChats.add(item.trim().toLowerCase());
+      }
+    }
+    logLine('INFO', `[BORDES] Quitado automático de bordes negros activo en ${blackBarsOffChats.size} chat(s).`);
+  } catch (err) {
+    if (err?.code !== 'ENOENT') {
+      logLine('WARN', `[BORDES WARN] No se pudo leer black_bars_chats.json (${err?.message || err}). Se empieza sin chats.`);
+    }
+  }
+}
+
+function saveBlackBarsChats() {
+  // Misma escritura atómica y serializada que allowed_groups.json
+  blackBarsWriteChain = blackBarsWriteChain
+    .catch(() => {})
+    .then(async () => {
+      const tmpPath = `${BLACK_BARS_CHATS_PATH}.tmp`;
+      await fs.writeFile(tmpPath, `${JSON.stringify([...blackBarsOffChats].sort(), null, 2)}\n`, 'utf8');
+      await fs.rename(tmpPath, BLACK_BARS_CHATS_PATH);
+    });
+  return blackBarsWriteChain;
+}
+
+function chatKeyForBlackBars(jid) {
+  return isGroupJid(jid) ? normalizeGroupJid(jid) : String(jid || '').trim().toLowerCase();
+}
+
+function isBlackBarsAutoTrimChat(jid) {
+  return blackBarsOffChats.has(chatKeyForBlackBars(jid));
+}
+
+// Comandos que crean stickers (no /tktk, /dl, /r ni /borde)
+function isStickerCreationCommand(cmd) {
+  return Boolean(COMMANDS[cmd] || LONG_STICKER_COMMANDS[cmd] || STATIC_STICKER_COMMANDS[cmd] || /^\/loop[1-7]?$/.test(cmd));
+}
+
+// Dueño o la propia cuenta del bot, tanto en privado como en grupos
+async function isOwnerOrSelfSender(sock, msg) {
+  if (msg.key?.fromMe) return true;
+  const candidates = isGroupJid(msg.key?.remoteJid)
+    ? [msg.key?.participant, msg.key?.participantPn, msg.key?.participantAlt]
+    : [msg.key?.remoteJid, msg.key?.remoteJidAlt];
+  for (const sender of candidates.filter(Boolean)) {
+    if (await isPrivateOwnerOrSelf(sock, sender)) return true;
+  }
+  return false;
 }
 
 function getPermissionCommand(msg) {
@@ -1988,9 +2061,129 @@ async function cropVideoMedia(inputPath, jobDir, commandSpec) {
   return { buffer, mimetype: 'video/mp4', width, height, duration, jpegThumbnail };
 }
 
+// Analiza unos fotogramas con cropdetect y devuelve la zona sin bordes negros fijos, o null.
+// Toma varias muestras del video y solo recorta lo que es negro en TODAS (no se come escenas oscuras).
+async function runCropdetect(inputPath, seekSec, frames) {
+  try {
+    const { stderr } = await execFileAsync('ffmpeg', [
+      '-hide_banner', '-nostats',
+      ...(seekSec > 0 ? ['-ss', seekSec.toFixed(2)] : []),
+      '-i', inputPath,
+      '-frames:v', String(frames),
+      '-vf', 'cropdetect=limit=0.094:round=2:reset=0:skip=0,showinfo',
+      '-an', '-f', 'null', '-',
+    ], { maxBuffer: 10 * 1024 * 1024, timeout: 30_000, killSignal: 'SIGKILL' });
+    // Tamaño real de los fotogramas decodificados (ya rotados), no el del contenedor
+    const size = [...stderr.matchAll(/\bs:(\d+)x(\d+)/g)].pop();
+    const crop = [...stderr.matchAll(/crop=(-?\d+):(-?\d+):(-?\d+):(-?\d+)/g)].pop();
+    if (!size || !crop) return null;
+    const [w, h, x, y] = crop.slice(1).map(Number);
+    if (w <= 0 || h <= 0) return null; // fotograma totalmente negro
+    return { iw: Number(size[1]), ih: Number(size[2]), x, y, w, h };
+  } catch {
+    return null;
+  }
+}
+
+// Brillo máximo (luma 0-255) de una franja en unos fotogramas. Una barra negra real se queda cerca de 16-30;
+// contenido oscuro con textura tiene píxeles mucho más brillantes. Devuelve Infinity si no se pudo medir.
+async function regionMaxLuma(inputPath, seekSec, frames, region) {
+  try {
+    const { stderr } = await execFileAsync('ffmpeg', [
+      '-hide_banner', '-nostats',
+      ...(seekSec > 0 ? ['-ss', seekSec.toFixed(2)] : []),
+      '-i', inputPath,
+      '-frames:v', String(frames),
+      '-vf', `crop=${region.w}:${region.h}:${region.x}:${region.y},signalstats,metadata=print:key=lavfi.signalstats.YMAX`,
+      '-an', '-f', 'null', '-',
+    ], { maxBuffer: 10 * 1024 * 1024, timeout: 30_000, killSignal: 'SIGKILL' });
+    const values = [...stderr.matchAll(/YMAX=(\d+)/g)].map((m) => Number(m[1]));
+    return values.length ? Math.max(...values) : Infinity;
+  } catch {
+    return Infinity;
+  }
+}
+
+const BLACK_BAR_MAX_LUMA = 50;
+
+async function detectBlackBars(inputPath, { isImage = false } = {}) {
+  let seeks = [0];
+  if (!isImage) {
+    const duration = await getMediaDuration(inputPath).catch(() => 0);
+    if (duration > 3) seeks = [duration * 0.15, duration * 0.5, duration * 0.85];
+  }
+  const boxes = (await Promise.all(seeks.map((s) => runCropdetect(inputPath, s, isImage ? 1 : 8)))).filter(Boolean);
+  if (!boxes.length) return null;
+
+  const { iw, ih } = boxes[0];
+  if (boxes.some((b) => b.iw !== iw || b.ih !== ih)) return null;
+  const x1 = Math.min(...boxes.map((b) => b.x));
+  const y1 = Math.min(...boxes.map((b) => b.y));
+  const x2 = Math.max(...boxes.map((b) => b.x + b.w));
+  const y2 = Math.max(...boxes.map((b) => b.y + b.h));
+
+  // Franjas muy finas (< 2 % o < 4 px) se ignoran: suelen ser ruido de compresión
+  const keep = (bar, dim) => (bar >= Math.max(4, dim * 0.02) ? bar : 0);
+  const bars = {
+    top: keep(y1, ih),
+    bottom: keep(ih - y2, ih),
+    left: keep(x1, iw),
+    right: keep(iw - x2, iw),
+  };
+  if (!bars.top && !bars.bottom && !bars.left && !bars.right) return null;
+
+  // cropdetect solo mira el promedio de cada fila/columna: confirma con el píxel más brillante
+  // que cada franja sea negra de verdad (se dejan 4 px de margen junto al contenido por el desenfoque del códec).
+  const regionFor = (side, bar) => {
+    const m = Math.min(4, Math.floor(bar / 4));
+    const size = bar - m;
+    if (size < 2) return null;
+    if (side === 'top') return { w: iw, h: size, x: 0, y: 0 };
+    if (side === 'bottom') return { w: iw, h: size, x: 0, y: ih - size };
+    if (side === 'left') return { w: size, h: ih, x: 0, y: 0 };
+    return { w: size, h: ih, x: iw - size, y: 0 };
+  };
+  await Promise.all(Object.entries(bars).map(async ([side, bar]) => {
+    if (!bar) return;
+    const region = regionFor(side, bar);
+    if (!region) return;
+    const lumas = await Promise.all(seeks.map((s) => regionMaxLuma(inputPath, s, isImage ? 1 : 8, region)));
+    if (Math.max(...lumas) > BLACK_BAR_MAX_LUMA) bars[side] = 0;
+  }));
+  const { top, bottom, left, right } = bars;
+  if (!top && !bottom && !left && !right) return null;
+
+  const w = Math.floor((iw - left - right) / 2) * 2;
+  const h = Math.floor((ih - top - bottom) / 2) * 2;
+  // Un video horizontal dentro de uno vertical (TikTok) deja ~30 % del alto: se permite hasta 20 %
+  if (w < iw * 0.2 || h < ih * 0.2) return null;
+  return { x: left, y: top, w, h, top, bottom, left, right, iw, ih };
+}
+
+// Si el comando pide quitar bordes negros, añade el recorte previo (preCrop) al spec
+async function applyBlackBarTrim(commandSpec, inputPath, msg, { isImage = false } = {}) {
+  if (!commandSpec?.trimBlackBars) return commandSpec;
+  const bars = await detectBlackBars(inputPath, { isImage });
+  if (!bars) {
+    logLine('INFO', `[BORDES] [${jobTag(msg)}] Sin bordes negros que quitar`);
+    return commandSpec;
+  }
+  logLine(
+    'INFO',
+    `[BORDES] [${jobTag(msg)}] Quitados bordes negros ${bars.iw}x${bars.ih} → ${bars.w}x${bars.h} (arriba ${bars.top}, abajo ${bars.bottom}, izq ${bars.left}, der ${bars.right})`
+  );
+  return { ...commandSpec, preCrop: { x: bars.x, y: bars.y, w: bars.w, h: bars.h } };
+}
+
 function buildVisualFilter(commandSpec, size, fps = null, options = {}) {
   const filters = [];
   const scaleFlags = options.softScale ? 'bilinear' : 'lanczos';
+
+  // Recorte de bordes negros detectados (va antes de cualquier encuadre)
+  if (commandSpec.preCrop) {
+    const { w, h, x, y } = commandSpec.preCrop;
+    filters.push(`crop=${w}:${h}:${x}:${y}`);
+  }
 
   if (fps !== null) {
     filters.push(`fps=${fps}`);
@@ -2615,7 +2808,7 @@ function scheduleReaction(msg, emoji) {
 
 function isKnownCommand(cmd) {
   if (!cmd) return false;
-  if (['/id', '/gid', '/help', '/ayuda', '/dl', '/descargar'].includes(cmd)) return true;
+  if (['/id', '/gid', '/help', '/ayuda', '/dl', '/descargar', '/borderon', '/borderoff'].includes(cmd)) return true;
   if (/^\/tktk[1-7]?$/.test(cmd) || /^\/loop[1-7]?$/.test(cmd)) return true;
   return Boolean(
     COMMANDS[cmd]
@@ -3002,7 +3195,8 @@ async function handleSaveStaticCoverJob(msg, imageSource, commandName, commandSp
     const rawImage = await downloadBuffer(sock, imageSource.key, imageSource.message);
     await fs.writeFile(imgPath, rawImage);
 
-    const webpResult = await convertImageToWebp(imgPath, webpPath, commandSpec);
+    const coverSpec = await applyBlackBarTrim(commandSpec, imgPath, msg, { isImage: true });
+    const webpResult = await convertImageToWebp(imgPath, webpPath, coverSpec);
     await fs.writeFile(getStaticCoverPath(coverKey), webpResult.buffer);
 
     const p = parseCommandPrefix(commandName)?.prefix || CONFIG.commandPrefixes[0] || '/';
@@ -3231,6 +3425,8 @@ async function handleStickerJob(msg, content, commandName, commandSpec, ackPromi
         return;
       }
 
+      commandSpec = await applyBlackBarTrim(commandSpec, videoPath, msg);
+
       if (commandSpec.strategy === 'static') {
         isAnimated = false;
         const [webpResult_, audioResult_] = await Promise.all([
@@ -3308,6 +3504,8 @@ async function handleStickerJob(msg, content, commandName, commandSpec, ackPromi
         trackSentMessageId(sent?.key?.id);
         return;
       }
+
+      commandSpec = await applyBlackBarTrim(commandSpec, imgPath, msg, { isImage: true });
 
       const [webpResult_, audioResult_] = await Promise.all([
         convertImageToWebp(imgPath, webpPath, commandSpec),
@@ -4167,7 +4365,7 @@ async function startBot() {
         reconnectAttempts = 0;
         logLine(
           'INFO',
-          `[CONECTADO] Bot activo (${CONFIG.botNumber}) | Privado: ${CONFIG.privateOnlyOwnerAndSelf ? 'solo dueño+propio' : 'todos'} | Grupos: ${CONFIG.respondInGroupsOnlySelf ? `por permiso (|permiso-on) · ${dynamicAllowedGroups.size + CONFIG.allowedGroupJids.length} habilitado(s) · ACK ${CONFIG.groupAckMode} · cooldown ${Math.round(CONFIG.groupUserCooldownMs / 1000)}s` : 'desactivado'} | Tope/min: ${CONFIG.maxStickersPerMinutePerUser || '∞'} por usuario · ${CONFIG.maxStickersPerMinuteGlobal || '∞'} total | Prefijos: ${CONFIG.commandPrefixes.join(' ')} | Comandos: /s1..7, /largo[1..7], /medio[1..7], /nitido[1..7], /loop[1..7], /fijo[1..7], /tktk, /dl, /descargar, /r1..5, /borde, /id, /help`
+          `[CONECTADO] Bot activo (${CONFIG.botNumber}) | Privado: ${CONFIG.privateOnlyOwnerAndSelf ? 'solo dueño+propio' : 'todos'} | Grupos: ${CONFIG.respondInGroupsOnlySelf ? `por permiso (|permiso-on) · ${dynamicAllowedGroups.size + CONFIG.allowedGroupJids.length} habilitado(s) · ACK ${CONFIG.groupAckMode} · cooldown ${Math.round(CONFIG.groupUserCooldownMs / 1000)}s` : 'desactivado'} | Tope/min: ${CONFIG.maxStickersPerMinutePerUser || '∞'} por usuario · ${CONFIG.maxStickersPerMinuteGlobal || '∞'} total | Prefijos: ${CONFIG.commandPrefixes.join(' ')} | Comandos: /s1..7, /largo[1..7], /medio[1..7], /nitido[1..7], /loop[1..7], /fijo[1..7], /tktk, /dl, /descargar, /r1..5, /borde, /borderon, /borderoff, -border, /id, /help`
         );
       }
 
@@ -4228,12 +4426,57 @@ async function startBot() {
         if (!parsedPrefix) continue;
 
         const tokens = text.split(/\s+/);
-        const normalizedTokens = [parsedPrefix.normalizedCommand, ...tokens.slice(1)];
-        const firstToken = parsedPrefix.normalizedCommand;
+        // Sufijo "-border" (ej. /s1-border): quita bordes negros solo en este sticker
+        let commandToken = parsedPrefix.normalizedCommand;
+        let trimBarsRequested = false;
+        if (BLACK_BARS_SUFFIX_RE.test(commandToken)) {
+          const baseCommand = commandToken.replace(BLACK_BARS_SUFFIX_RE, '');
+          if (isStickerCreationCommand(baseCommand)) {
+            commandToken = baseCommand;
+            trimBarsRequested = true;
+          }
+        }
+        const normalizedTokens = [commandToken, ...tokens.slice(1)];
+        const firstToken = commandToken;
         const displayFirstToken = parsedPrefix.rawCommand;
         const secondToken = normalizedTokens[1]?.toLowerCase();
 
         if (!isKnownCommand(firstToken)) continue;
+
+        // /borderoff y /borderon: solo dueño o cuenta del bot, y solo para este chat
+        const blackBarsToggle = BLACK_BARS_TOGGLE_COMMANDS[firstToken];
+        if (blackBarsToggle) {
+          if (!(await isOwnerOrSelfSender(sock, msg))) {
+            logLine('INFO', `[BORDES] Ignorado ${displayFirstToken} de ${msg.key.participant || jid}: solo el dueño o el bot pueden usarlo`);
+            continue;
+          }
+          const chatKey = chatKeyForBlackBars(jid);
+          const wasOn = blackBarsOffChats.has(chatKey);
+          if (blackBarsToggle === 'off') blackBarsOffChats.add(chatKey);
+          else blackBarsOffChats.delete(chatKey);
+          if (wasOn !== blackBarsOffChats.has(chatKey)) {
+            await saveBlackBarsChats().catch((err) => {
+              logLine('ERR', `[BORDES ERROR] No se pudo guardar black_bars_chats.json: ${err?.message || err}`);
+            });
+          }
+          logLine('INFO', `[BORDES] ${blackBarsToggle === 'off' ? 'Quitado automático activado' : 'Quitado automático desactivado'} en ${jid} (chats activos: ${blackBarsOffChats.size})`);
+          const replyText = blackBarsToggle === 'off'
+            ? '✂️ Bordes negros OFF en este chat: los stickers se crearán quitando automáticamente las franjas negras (arriba, abajo o a los lados).'
+            : '🖼️ Bordes negros ON en este chat: los stickers se crean como antes. Usa por ejemplo *-border* al final del comando (ej. *s1-border*) para quitarlos solo una vez.';
+          ackQueue.enqueue(async () => {
+            const active = await waitForActiveSock();
+            if (!active) return;
+            await markMessageReadIfPrivate(active, msg);
+            await sendHumanTextReply(active, jid, msg, replyText);
+          });
+          continue;
+        }
+
+        // Quitar bordes negros: por sufijo "-border" o porque el chat tiene /borderoff (solo comandos de stickers)
+        const trimBlackBars = trimBarsRequested || isBlackBarsAutoTrimChat(jid);
+        const withBlackBarTrim = (spec) => (spec && trimBlackBars
+          ? { ...spec, trimBlackBars: true, label: `${spec.label} sin bordes negros` }
+          : spec);
 
         // Anti-ban: cooldown por usuario en grupos (cuenta propia y dueño exentos)
         if (accessCheck.isGroup && !(await isExemptFromGroupCooldown(sock, msg))) {
@@ -4372,8 +4615,8 @@ async function startBot() {
           ? loopCmd.commandName
           : (COMMANDS[firstToken] ? firstToken : longKey);
         const displayStickerCommand = `${parsedPrefix.prefix}${stickerCommandName.slice(1)}`;
-        const stickerSpec = loopCmd?.commandSpec || COMMANDS[firstToken] || LONG_STICKER_COMMANDS[longKey];
-        const staticSpec = STATIC_STICKER_COMMANDS[firstToken];
+        const stickerSpec = withBlackBarTrim(loopCmd?.commandSpec || COMMANDS[firstToken] || LONG_STICKER_COMMANDS[longKey]);
+        const staticSpec = withBlackBarTrim(STATIC_STICKER_COMMANDS[firstToken]);
         const cropSpec = CROP_COMMANDS[firstToken];
         if (!stickerSpec && !staticSpec && !cropSpec) {
           continue;
@@ -4538,6 +4781,7 @@ async function init() {
   setInterval(() => refreshExternalConfig().catch(() => {}), 10_000).unref();
 
   await loadAllowedGroups();
+  await loadBlackBarsChats();
   await pruneIgnoredGroupSenderKeys();
   registerShutdownHandlers();
 
