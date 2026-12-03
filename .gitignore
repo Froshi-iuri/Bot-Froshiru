@@ -19,3 +19,9 @@ _backup_*/
 smali/
 # APKs de WhatsApp y lo extraído de ellos (solo referencia local)
 apk/
+
+# Notas locales para continuar en otro chat
+CONTEXTO-CHAT.md
+
+# Videos de prueba locales
+pruebas/
