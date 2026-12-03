@@ -3,6 +3,7 @@ import { execFile } from 'node:child_process';
 import dns from 'node:dns';
 import fs from 'node:fs/promises';
 import net from 'node:net';
+import os from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
@@ -754,6 +755,8 @@ class ConcurrentQueue {
 }
 
 const processingQueue = new ConcurrentQueue(CONFIG.maxConcurrentJobs);
+// /dl va en su propia cola (de a uno): una descarga larga ya no ocupa los turnos de los stickers
+const downloadQueue = new ConcurrentQueue(1);
 const sendQueue = new SequentialQueue(CONFIG.queueCooldownMs, {
   label: 'envío',
   getTaskTimeoutMs: () => CONFIG.mediaUploadTimeoutMs + 30_000,
@@ -1472,13 +1475,23 @@ function parseTikTokCommand(msg, content, text, tokens) {
   };
 }
 
-async function runFfmpeg(args) {
-  await execFileAsync('ffmpeg', ['-hide_banner', '-loglevel', 'error', ...args], {
+// lowPriority: FFmpeg corre con prioridad "por debajo de lo normal" para que los stickers
+// (prioridad normal) usen la CPU primero; se usa en la recodificación de /dl.
+async function runFfmpeg(args, { lowPriority = false } = {}) {
+  const run = execFileAsync('ffmpeg', ['-hide_banner', '-loglevel', 'error', ...args], {
     maxBuffer: 20 * 1024 * 1024,
     // Mata FFmpeg si se queda colgado con un archivo raro
     timeout: CONFIG.ffmpegTimeoutMs,
     killSignal: 'SIGKILL',
   });
+  if (lowPriority && run.child?.pid) {
+    try {
+      os.setPriority(run.child.pid, os.constants.priority.PRIORITY_BELOW_NORMAL);
+    } catch {
+      // Si el sistema no deja cambiar la prioridad, se sigue con la normal
+    }
+  }
+  await run;
 }
 
 function ffprobeAsync(args) {
@@ -1632,7 +1645,10 @@ async function downloadTikTokWithYtDlp(url, jobDir) {
       '--no-playlist',
       '--no-warnings',
       '--max-filesize', CONFIG.tiktokMaxFilesize,
-      '-f', 'bv*[ext=mp4]+ba[ext=m4a]/b[ext=mp4]/b',
+      // Hasta 720p (lado largo ≤ 1280): el sticker mide como mucho 448 px, así que 1080p no aporta
+      // nitidez visible, tarda más en convertirse y su grano hace pesar el WebP (baja fps/calidad).
+      // Dentro de eso se prefiere H.264 (TikTok lo llama "h264"): se decodifica más rápido.
+      '-f', 'b[vcodec^=h264][ext=mp4][width<=1280][height<=1280]/b[ext=mp4][width<=1280][height<=1280]/bv*[ext=mp4]+ba[ext=m4a]/b[ext=mp4]/b',
       '--merge-output-format', 'mp4',
       '-o', outTemplate,
       url,
@@ -1721,11 +1737,23 @@ async function downloadTikTokMedia(url, jobDir) {
 
 async function downloadSocialVideo(url, platform, jobDir) {
   const MAX = CONFIG.downloadMaxHeight;
+  // Lado largo máximo (1080 → 1920) para no descartar videos verticales como 720x1280
+  const MAX_LONG = Math.round((MAX * 16) / 9);
   const ytDlpArgs = [
     '--no-playlist',
     '--no-warnings',
     '--max-filesize', CONFIG.downloadMaxFilesize,
-    '-f', `bv*[vcodec^=avc1][height<=${MAX}]+ba[acodec^=mp4a]/bv*[ext=mp4][height<=${MAX}]+ba[ext=m4a]/b[ext=mp4][height<=${MAX}]/b`,
+    // 1) YouTube y similares: video H.264 ("avc1") + audio AAC por separado.
+    // 2) TikTok llama "h264" a su H.264: se prefiere aunque sea 720p, porque su 1080p suele ser
+    //    H.265 y WhatsApp necesita H.264 → habría que recodificarlo todo (lento y pesa el doble).
+    // 3) Si no hay H.264, lo mejor disponible (luego se recodifica).
+    '-f', [
+      `bv*[vcodec^=avc1][height<=${MAX}]+ba[acodec^=mp4a]`,
+      `b[vcodec^=h264][width<=${MAX_LONG}][height<=${MAX_LONG}]`,
+      `bv*[ext=mp4][height<=${MAX}]+ba[ext=m4a]`,
+      `b[ext=mp4][height<=${MAX}]`,
+      'b',
+    ].join('/'),
     '--merge-output-format', 'mp4',
     '-o', path.join(jobDir, 'dl_video.%(ext)s'),
     url,
@@ -1834,6 +1862,8 @@ async function prepareVideoForWhatsApp(inputPath, jobDir) {
       duration,
       jpegThumbnail,
       size: finalStat.size,
+      reencoded: false,
+      sourceInfo: `${videoCodec || '?'} ${width || '?'}x${height || '?'}`,
     };
   }
 
@@ -1866,7 +1896,8 @@ async function prepareVideoForWhatsApp(inputPath, jobDir) {
   }
 
   ffmpegArgs.push(readyPath);
-  await runFfmpeg(ffmpegArgs);
+  // Prioridad baja: una recodificación larga no frena a los stickers que se estén creando
+  await runFfmpeg(ffmpegArgs, { lowPriority: true });
 
   const finalStat = await fs.stat(readyPath);
   if (finalStat.size > maxBytes) {
@@ -1884,6 +1915,8 @@ async function prepareVideoForWhatsApp(inputPath, jobDir) {
     duration,
     jpegThumbnail,
     size: finalStat.size,
+    reencoded: true,
+    sourceInfo: `${videoCodec || '?'} ${width || '?'}x${height || '?'}`,
   };
 }
 
@@ -1915,31 +1948,47 @@ async function handleVideoDownloadJob(msg, parsed, ackPromise = null) {
   const jobDir = path.join(CONFIG.tempRoot, crypto.randomUUID());
   await fs.mkdir(jobDir, { recursive: true });
 
+  const steps = createStepTimer();
   try {
     const { videoPath, via } = await downloadSocialVideo(url, platform, jobDir);
+    const downloadedSize = (await fs.stat(videoPath).catch(() => null))?.size || 0;
+    steps.mark(`descarga ${via} (${(downloadedSize / (1024 * 1024)).toFixed(1)} MB)`);
     const prepared = await prepareVideoForWhatsApp(videoPath, jobDir);
+    steps.mark(prepared.reencoded ? `recodificación (${prepared.sourceInfo})` : `sin recodificar (${prepared.sourceInfo})`);
 
     await waitAfterAck(ackPromise, delayPromise);
+    steps.mark('espera anti-ban');
 
     const sendSock = (await waitForActiveSock()) || sock;
     if (isGroupJid(jid)) {
       await warmGroupMetadata(sendSock, jid).catch(() => {});
     }
-    const sendOptions = { ...(CONFIG.quoteReply ? { quoted: msg } : {}), mediaUploadTimeoutMs: CONFIG.mediaUploadTimeoutMs };
 
-    const payload = {
-      video: prepared.buffer,
-      mimetype: 'video/mp4',
-      seconds: Math.max(1, Math.round(prepared.duration)),
-      ...(prepared.width ? { width: prepared.width } : {}),
-      ...(prepared.height ? { height: prepared.height } : {}),
-      ...(prepared.jpegThumbnail ? { jpegThumbnail: prepared.jpegThumbnail } : {}),
-      caption: `✅ Video descargado (${platform} · vía ${via})`,
-    };
+    // El video se sube ANTES de entrar en la cola de envío: la cola atiende un mensaje a la vez,
+    // y una subida larga dejaría esperando a los stickers. En la cola solo se manda el mensaje ya subido.
+    const media = await prepareWAMessageMedia(
+      {
+        video: prepared.buffer,
+        mimetype: 'video/mp4',
+        seconds: Math.max(1, Math.round(prepared.duration)),
+        ...(prepared.width ? { width: prepared.width } : {}),
+        ...(prepared.height ? { height: prepared.height } : {}),
+        ...(prepared.jpegThumbnail ? { jpegThumbnail: prepared.jpegThumbnail } : {}),
+        caption: `✅ Video descargado (${platform} · vía ${via})`,
+      },
+      uploadOptions(sendSock)
+    );
+    steps.mark('subida');
+    const waMsg = generateWAMessageFromContent(
+      jid,
+      { videoMessage: media.videoMessage },
+      { userJid: sendSock.user.id, ...(CONFIG.quoteReply ? { quoted: msg } : {}) }
+    );
     await sendQueue.enqueue(async () => {
-      const sent = await sendSock.sendMessage(jid, payload, sendOptions);
-      trackSentMessageId(sent?.key?.id);
+      trackSentMessageId(waMsg.key.id);
+      await sendSock.relayMessage(jid, waMsg.message, { messageId: waMsg.key.id });
     });
+    steps.mark('envío');
 
     const durStr = Number.isFinite(prepared.duration) ? prepared.duration.toFixed(1) : '?';
     const sizeStr = (prepared.size || 0) >= 1024 * 1024
@@ -1947,7 +1996,7 @@ async function handleVideoDownloadJob(msg, parsed, ackPromise = null) {
       : `${((prepared.size || 0) / 1024).toFixed(0)} KB`;
     logLine(
       'INFO',
-      `[OK] [${jobTag(msg)}] ${cmdLabel} (${platform} · ${via}) -> ${jid} | ${prepared.width || '?'}x${prepared.height || '?'} | ${durStr}s | ${sizeStr} | ${formatJobTiming(msg, startedAt)}`
+      `[OK] [${jobTag(msg)}] ${cmdLabel} (${platform} · ${via}) -> ${jid} | ${prepared.width || '?'}x${prepared.height || '?'} | ${durStr}s | ${sizeStr} | ${formatJobTiming(msg, startedAt)} | ${steps}`
     );
   } catch (err) {
     const message = err.message || String(err);
@@ -1967,7 +2016,7 @@ async function handleVideoDownloadJob(msg, parsed, ackPromise = null) {
       const sent = await replySock.sendMessage(jid, { text: userMsg }, { quoted: msg }).catch(() => null);
       trackSentMessageId(sent?.key?.id);
     });
-    logLine('ERR', `[DL ERROR] [${jobTag(msg)}] ${platform}: ${message}`);
+    logLine('ERR', `[DL ERROR] [${jobTag(msg)}] ${platform}: ${message}${String(steps) ? ` | ${steps}` : ''}`);
   } finally {
     const current = activeJobsByChat.get(jid) || 1;
     const next = current - 1;
@@ -4826,13 +4875,15 @@ async function startBot() {
 
         // Anti-ban: tope de cola (la cuenta propia queda exenta)
         const isLightCommand = ['/id', '/gid', '/help', '/ayuda'].includes(firstToken);
+        // El tope cuenta lo pendiente de las dos colas (stickers y /dl)
+        const pendingHeavy = processingQueue.pendingCount + downloadQueue.pendingCount;
         if (
           !isLightCommand
           && !msg.key.fromMe
           && CONFIG.maxPendingQueue > 0
-          && processingQueue.pendingCount >= CONFIG.maxPendingQueue
+          && pendingHeavy >= CONFIG.maxPendingQueue
         ) {
-          logLine('WARN', `[COLA LLENA] [${jobTag(msg)}] Ignorado ${displayFirstToken} de ${jid} (pendientes: ${processingQueue.pendingCount})`);
+          logLine('WARN', `[COLA LLENA] [${jobTag(msg)}] Ignorado ${displayFirstToken} de ${jid} (pendientes: ${pendingHeavy})`);
           notifyLimitOnce(msg, jid);
           continue;
         }
@@ -4896,7 +4947,7 @@ async function startBot() {
             const quotedUrl = extractSupportedVideoUrl(quotedText) || extractSupportedVideoUrl(quotedCaption);
             if (quotedUrl) parsed = { url: quotedUrl.url, platform: quotedUrl.platform, commandName: displayFirstToken };
           }
-          const queuePos = processingQueue.activeCount + processingQueue.pendingCount + 1;
+          const queuePos = downloadQueue.activeCount + downloadQueue.pendingCount + 1;
           let ackPromise = null;
           if (!parsed) {
             ackQueue.enqueue(async () => {
@@ -4920,7 +4971,7 @@ async function startBot() {
             'INFO',
             `[COLA] [${jobTag(msg)}] ${displayFirstToken} (${parsed.platform}) de ${jid}${msg.key.fromMe ? ' (propio)' : ''} (posición: ${queuePos})`
           );
-          processingQueue.enqueue(() => handleVideoDownloadJob(msg, parsed, ackPromise));
+          downloadQueue.enqueue(() => handleVideoDownloadJob(msg, parsed, ackPromise));
           continue;
         }
 

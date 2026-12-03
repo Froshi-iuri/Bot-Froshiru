@@ -14,8 +14,9 @@ static_covers/
 bot.log
 *.log
 
-# Respaldos locales
+# Respaldos locales (respaldos/ tiene copias de la sesión de WhatsApp: nunca subirlas)
 _backup_*/
+respaldos/
 smali/
 # APKs de WhatsApp y lo extraído de ellos (solo referencia local)
 apk/
