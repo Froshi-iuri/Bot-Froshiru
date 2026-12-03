@@ -488,6 +488,7 @@ function buildHelpText({ isSelf = false } = {}) {
     `• *${p}fijo* — imagen fija + audio largo (imagen sola = guarda portada)`,
     '  Posiciones: 1 centro · 2 completo · 3-6 encuadres · 7 vertical 4:5',
     `  Agrega *-border* para quitar bordes negros (ej: *${p}s1-border*, *${p}largo-border*)`,
+    `  *-border2* los quita aunque tengan marca de agua o texto encima (ej: *${p}s1-border2*)`,
     '',
     '*📥 TikTok y descargas*',
     `• *${p}tktk enlace* — TikTok a sticker con audio`,
@@ -939,7 +940,8 @@ const BLACK_BARS_TOGGLE_COMMANDS = {
 };
 
 // Sufijo por comando (cualquiera puede usarlo): /s1-border, /largo-border, /fijo3-border, /loop2-border 10...
-const BLACK_BARS_SUFFIX_RE = /-borders?$/;
+// -border2 = modo agresivo: corta la franja entera aunque tenga marca de agua o texto encima.
+const BLACK_BARS_SUFFIX_RE = /-borders?(2)?$/;
 
 async function loadBlackBarsChats() {
   try {
@@ -2160,17 +2162,169 @@ async function detectBlackBars(inputPath, { isImage = false } = {}) {
   return { x: left, y: top, w, h, top, bottom, left, right, iw, ih };
 }
 
-// Si el comando pide quitar bordes negros, añade el recorte previo (preCrop) al spec
+// ---------- Modo agresivo (-border2) ----------
+// Corta la franja aunque tenga encima algo pequeño (marca de agua de TikTok, @usuario, textos):
+// una fila cuenta como franja si, en todos los fotogramas muestreados, menos de la mitad de sus píxeles brilla.
+const AGGRESSIVE_ANALYSIS_WIDTH = 360;
+const AGGRESSIVE_PIXEL_THRESHOLD = 40; // luma 0-255: por encima ya no es negro
+const AGGRESSIVE_LINE_FRACTION = 0.5;  // fracción máxima de píxeles brillantes en una fila/columna de franja
+const AGGRESSIVE_CLEAN_LINE_FRACTION = 0.02; // por debajo de esto la línea es negro limpio
+const AGGRESSIVE_MIN_CLEAN_SHARE = 0.6;  // parte mínima de la franja que debe ser negro limpio
+
+// Devuelve fotogramas en gris reducidos a ~360 px de ancho, con el tamaño original (ya rotado)
+async function sampleGrayFrames(inputPath, seekSec, frames) {
+  try {
+    const { stdout, stderr } = await execFileAsync('ffmpeg', [
+      '-hide_banner', '-nostats',
+      ...(seekSec > 0 ? ['-ss', seekSec.toFixed(2)] : []),
+      '-i', inputPath,
+      '-frames:v', String(frames),
+      '-vf', `showinfo,scale=${AGGRESSIVE_ANALYSIS_WIDTH}:-2:flags=area,format=gray,showinfo`,
+      '-an', '-f', 'rawvideo', '-pix_fmt', 'gray', '-',
+    ], { encoding: 'buffer', maxBuffer: 64 * 1024 * 1024, timeout: 30_000, killSignal: 'SIGKILL' });
+    const log = stderr.toString('utf8');
+    const sizes = [...log.matchAll(/Parsed_showinfo_(\d+)[^\n]*?\bs:(\d+)x(\d+)/g)]
+      .map((m) => ({ idx: Number(m[1]), w: Number(m[2]), h: Number(m[3]) }));
+    if (!sizes.length) return null;
+    const firstIdx = Math.min(...sizes.map((s) => s.idx));
+    const lastIdx = Math.max(...sizes.map((s) => s.idx));
+    const orig = sizes.find((s) => s.idx === firstIdx);
+    const scaled = sizes.find((s) => s.idx === lastIdx);
+    const frameBytes = scaled.w * scaled.h;
+    const list = [];
+    for (let off = 0; off + frameBytes <= stdout.length; off += frameBytes) {
+      list.push(stdout.subarray(off, off + frameBytes));
+    }
+    if (!list.length) return null;
+    return { iw: orig.w, ih: orig.h, sw: scaled.w, sh: scaled.h, frames: list };
+  } catch {
+    return null;
+  }
+}
+
+// Busca franjas desde cada borde. Primero recorta la dirección más "limpia" (filas o columnas)
+// y luego recalcula la otra solo dentro de lo que queda; así un video horizontal dentro de uno
+// vertical no confunde sus columnas de contenido con franjas.
+function findBarsInMasks(frames, sw, sh) {
+  const box = { x0: 0, x1: sw, y0: 0, y1: sh };
+  const bright = (f, x, y) => f[y * sw + x] > AGGRESSIVE_PIXEL_THRESHOLD;
+  const rowFrac = (y) => {
+    let worst = 0;
+    for (const f of frames) {
+      let n = 0;
+      for (let x = box.x0; x < box.x1; x++) if (bright(f, x, y)) n++;
+      worst = Math.max(worst, n / (box.x1 - box.x0));
+    }
+    return worst;
+  };
+  const colFrac = (x) => {
+    let worst = 0;
+    for (const f of frames) {
+      let n = 0;
+      for (let y = box.y0; y < box.y1; y++) if (bright(f, x, y)) n++;
+      worst = Math.max(worst, n / (box.y1 - box.y0));
+    }
+    return worst;
+  };
+  // Una franja real es casi toda negro limpio: la marca de agua o un texto ocupan solo algunas líneas.
+  // Si menos del 60 % de sus líneas están limpias, es contenido oscuro (pared, ropa, escena nocturna): no se corta.
+  const scan = (from, to, step, fracFn) => {
+    let count = 0;
+    let sum = 0;
+    let clean = 0;
+    for (let i = from; i !== to; i += step) {
+      const fr = fracFn(i);
+      if (fr > AGGRESSIVE_LINE_FRACTION) break;
+      count++;
+      sum += fr;
+      if (fr <= AGGRESSIVE_CLEAN_LINE_FRACTION) clean++;
+    }
+    if (!count || clean / count < AGGRESSIVE_MIN_CLEAN_SHARE) return { count: 0, sum: 0 };
+    return { count, sum };
+  };
+  const scanRows = () => {
+    const t = scan(box.y0, box.y1, 1, rowFrac);
+    const b = t.count >= box.y1 - box.y0 ? { count: 0, sum: 0 } : scan(box.y1 - 1, box.y0 - 1, -1, rowFrac);
+    const n = t.count + b.count;
+    return { a: t.count, b: b.count, mean: n ? (t.sum + b.sum) / n : Infinity };
+  };
+  const scanCols = () => {
+    const l = scan(box.x0, box.x1, 1, colFrac);
+    const r = l.count >= box.x1 - box.x0 ? { count: 0, sum: 0 } : scan(box.x1 - 1, box.x0 - 1, -1, colFrac);
+    const n = l.count + r.count;
+    return { a: l.count, b: r.count, mean: n ? (l.sum + r.sum) / n : Infinity };
+  };
+  const applyRows = (r) => { box.y0 += r.a; box.y1 -= r.b; };
+  const applyCols = (c) => { box.x0 += c.a; box.x1 -= c.b; };
+
+  const rows = scanRows();
+  const cols = scanCols();
+  if (rows.mean <= cols.mean) {
+    applyRows(rows);
+    if (box.y1 - box.y0 < 2) return null;
+    applyCols(scanCols());
+  } else {
+    applyCols(cols);
+    if (box.x1 - box.x0 < 2) return null;
+    applyRows(scanRows());
+  }
+  if (box.x1 - box.x0 < 2 || box.y1 - box.y0 < 2) return null;
+  return box;
+}
+
+async function detectBlackBarsAggressive(inputPath, { isImage = false } = {}) {
+  let seeks = [0];
+  if (!isImage) {
+    const duration = await getMediaDuration(inputPath).catch(() => 0);
+    // Más muestras que el modo normal: la marca de agua de TikTok cambia de sitio a mitad del video
+    if (duration > 3) seeks = [0.1, 0.3, 0.5, 0.7, 0.9].map((f) => duration * f);
+  }
+  const samples = (await Promise.all(seeks.map((s) => sampleGrayFrames(inputPath, s, isImage ? 1 : 4)))).filter(Boolean);
+  if (!samples.length) return null;
+  const { iw, ih, sw, sh } = samples[0];
+  if (samples.some((s) => s.iw !== iw || s.ih !== ih || s.sw !== sw || s.sh !== sh)) return null;
+
+  // Fotogramas casi totalmente negros (fundidos, pantalla final) no aportan: se descartan
+  const frames = samples.flatMap((s) => s.frames).filter((f) => {
+    let n = 0;
+    for (let i = 0; i < f.length; i += 7) if (f[i] > AGGRESSIVE_PIXEL_THRESHOLD) n++;
+    return n / Math.ceil(f.length / 7) > 0.02;
+  });
+  if (!frames.length) return null;
+
+  const box = findBarsInMasks(frames, sw, sh);
+  if (!box) return null;
+
+  const fx = iw / sw;
+  const fy = ih / sh;
+  const keep = (bar, dim) => (bar >= Math.max(4, dim * 0.02) ? bar : 0);
+  const top = keep(Math.round(box.y0 * fy), ih);
+  const bottom = keep(Math.round((sh - box.y1) * fy), ih);
+  const left = keep(Math.round(box.x0 * fx), iw);
+  const right = keep(Math.round((sw - box.x1) * fx), iw);
+  if (!top && !bottom && !left && !right) return null;
+
+  const w = Math.floor((iw - left - right) / 2) * 2;
+  const h = Math.floor((ih - top - bottom) / 2) * 2;
+  if (w < iw * 0.2 || h < ih * 0.2) return null;
+  return { x: left, y: top, w, h, top, bottom, left, right, iw, ih };
+}
+
+// Si el comando pide quitar bordes negros, añade el recorte previo (preCrop) al spec.
+// trimBlackBars: true = modo normal (-border, /borderoff) · 'aggressive' = -border2
 async function applyBlackBarTrim(commandSpec, inputPath, msg, { isImage = false } = {}) {
   if (!commandSpec?.trimBlackBars) return commandSpec;
-  const bars = await detectBlackBars(inputPath, { isImage });
+  const aggressive = commandSpec.trimBlackBars === 'aggressive';
+  const bars = aggressive
+    ? await detectBlackBarsAggressive(inputPath, { isImage })
+    : await detectBlackBars(inputPath, { isImage });
   if (!bars) {
-    logLine('INFO', `[BORDES] [${jobTag(msg)}] Sin bordes negros que quitar`);
+    logLine('INFO', `[BORDES] [${jobTag(msg)}] Sin bordes negros que quitar${aggressive ? ' (agresivo)' : ''}`);
     return commandSpec;
   }
   logLine(
     'INFO',
-    `[BORDES] [${jobTag(msg)}] Quitados bordes negros ${bars.iw}x${bars.ih} → ${bars.w}x${bars.h} (arriba ${bars.top}, abajo ${bars.bottom}, izq ${bars.left}, der ${bars.right})`
+    `[BORDES] [${jobTag(msg)}] Quitados bordes negros${aggressive ? ' (agresivo)' : ''} ${bars.iw}x${bars.ih} → ${bars.w}x${bars.h} (arriba ${bars.top}, abajo ${bars.bottom}, izq ${bars.left}, der ${bars.right})`
   );
   return { ...commandSpec, preCrop: { x: bars.x, y: bars.y, w: bars.w, h: bars.h } };
 }
@@ -4365,7 +4519,7 @@ async function startBot() {
         reconnectAttempts = 0;
         logLine(
           'INFO',
-          `[CONECTADO] Bot activo (${CONFIG.botNumber}) | Privado: ${CONFIG.privateOnlyOwnerAndSelf ? 'solo dueño+propio' : 'todos'} | Grupos: ${CONFIG.respondInGroupsOnlySelf ? `por permiso (|permiso-on) · ${dynamicAllowedGroups.size + CONFIG.allowedGroupJids.length} habilitado(s) · ACK ${CONFIG.groupAckMode} · cooldown ${Math.round(CONFIG.groupUserCooldownMs / 1000)}s` : 'desactivado'} | Tope/min: ${CONFIG.maxStickersPerMinutePerUser || '∞'} por usuario · ${CONFIG.maxStickersPerMinuteGlobal || '∞'} total | Prefijos: ${CONFIG.commandPrefixes.join(' ')} | Comandos: /s1..7, /largo[1..7], /medio[1..7], /nitido[1..7], /loop[1..7], /fijo[1..7], /tktk, /dl, /descargar, /r1..5, /borde, /borderon, /borderoff, -border, /id, /help`
+          `[CONECTADO] Bot activo (${CONFIG.botNumber}) | Privado: ${CONFIG.privateOnlyOwnerAndSelf ? 'solo dueño+propio' : 'todos'} | Grupos: ${CONFIG.respondInGroupsOnlySelf ? `por permiso (|permiso-on) · ${dynamicAllowedGroups.size + CONFIG.allowedGroupJids.length} habilitado(s) · ACK ${CONFIG.groupAckMode} · cooldown ${Math.round(CONFIG.groupUserCooldownMs / 1000)}s` : 'desactivado'} | Tope/min: ${CONFIG.maxStickersPerMinutePerUser || '∞'} por usuario · ${CONFIG.maxStickersPerMinuteGlobal || '∞'} total | Prefijos: ${CONFIG.commandPrefixes.join(' ')} | Comandos: /s1..7, /largo[1..7], /medio[1..7], /nitido[1..7], /loop[1..7], /fijo[1..7], /tktk, /dl, /descargar, /r1..5, /borde, /borderon, /borderoff, -border, -border2, /id, /help`
         );
       }
 
@@ -4428,12 +4582,13 @@ async function startBot() {
         const tokens = text.split(/\s+/);
         // Sufijo "-border" (ej. /s1-border): quita bordes negros solo en este sticker
         let commandToken = parsedPrefix.normalizedCommand;
-        let trimBarsRequested = false;
-        if (BLACK_BARS_SUFFIX_RE.test(commandToken)) {
+        let trimBarsRequested = false; // false | true (-border) | 'aggressive' (-border2)
+        const suffixMatch = commandToken.match(BLACK_BARS_SUFFIX_RE);
+        if (suffixMatch) {
           const baseCommand = commandToken.replace(BLACK_BARS_SUFFIX_RE, '');
           if (isStickerCreationCommand(baseCommand)) {
             commandToken = baseCommand;
-            trimBarsRequested = true;
+            trimBarsRequested = suffixMatch[1] ? 'aggressive' : true;
           }
         }
         const normalizedTokens = [commandToken, ...tokens.slice(1)];
@@ -4473,9 +4628,14 @@ async function startBot() {
         }
 
         // Quitar bordes negros: por sufijo "-border" o porque el chat tiene /borderoff (solo comandos de stickers)
-        const trimBlackBars = trimBarsRequested || isBlackBarsAutoTrimChat(jid);
+        // -border2 manda sobre el modo normal del chat
+        const trimBlackBars = trimBarsRequested || (isBlackBarsAutoTrimChat(jid) ? true : false);
         const withBlackBarTrim = (spec) => (spec && trimBlackBars
-          ? { ...spec, trimBlackBars: true, label: `${spec.label} sin bordes negros` }
+          ? {
+            ...spec,
+            trimBlackBars,
+            label: `${spec.label} sin bordes negros${trimBlackBars === 'aggressive' ? ' (agresivo)' : ''}`,
+          }
           : spec);
 
         // Anti-ban: cooldown por usuario en grupos (cuenta propia y dueño exentos)
