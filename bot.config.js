@@ -139,8 +139,13 @@ export default {
     // Si aún pesa menos de este % del tope, sube FPS y quality dentro de la misma resolución
     boostThreshold: 0.84,
 
-    // Calidad máxima permitida en el auto-ajuste hacia arriba
-    boostMaxQuality: 75,
+    // Calidad máxima permitida en el auto-ajuste hacia arriba (al final se llena el tope hasta esta calidad)
+    boostMaxQuality: 90,
+
+    // Resolución máxima de stickers animados cuando sobra espacio (512 = lienzo de WhatsApp; 448 la desactiva).
+    // Solo se sube si a la resolución normal entraría al menos esta calidad (/nitido acepta 10 puntos menos).
+    maxScale: 512,
+    upscaleMinQuality: 75,
 
     // Intentos extra si incluso la última fila se pasó del límite
     rescuePasses: 3,
@@ -209,16 +214,19 @@ export default {
     ],
 
 
-    // Usado por /nitido, /nitido1–/nitido6 (y /largo1 n)
+    // Usado por /nitido, /nitido1–/nitido6 (y /largo1 n).
+    // Mismos fps que /s en cada duración, con más resolución y calidad; solo baja fps si no entra.
     sharp: [
-      { maxDuration: 12, fps: 15, scale: 384, quality: 55, denoise: false },
-      { maxDuration: 25, fps: 10, scale: 320, quality: 45, denoise: false },
-      { maxDuration: 45, fps: 7, scale: 288, quality: 38, denoise: false },
-      { maxDuration: 80, fps: 5, scale: 256, quality: 32, denoise: false },
-      { maxDuration: 130, fps: 3.5, scale: 256, quality: 28, denoise: false },
-      { maxDuration: 200, fps: 2.5, scale: 224, quality: 26, denoise: true },
-      { maxDuration: Infinity, fps: 1.5, scale: 224, quality: 22, denoise: true },
-      { maxDuration: Infinity, fps: 1, scale: 192, quality: 20, denoise: true },
+      { maxDuration: 8, fps: 30, scale: 448, quality: 62, denoise: false },
+      { maxDuration: 12, fps: 24, scale: 448, quality: 56, denoise: false },
+      { maxDuration: 20, fps: 20, scale: 384, quality: 50, denoise: false },
+      { maxDuration: 35, fps: 16, scale: 320, quality: 42, denoise: false },
+      { maxDuration: 60, fps: 14, scale: 256, quality: 34, denoise: false },
+      { maxDuration: 95, fps: 10, scale: 240, quality: 28, denoise: false },
+      { maxDuration: 130, fps: 7, scale: 224, quality: 24, denoise: false },
+      { maxDuration: 200, fps: 4.5, scale: 224, quality: 22, denoise: true },
+      { maxDuration: Infinity, fps: 2.5, scale: 192, quality: 20, denoise: true },
+      { maxDuration: Infinity, fps: 1.5, scale: 176, quality: 18, denoise: true },
     ],
   },
 };

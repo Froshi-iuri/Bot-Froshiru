@@ -137,7 +137,9 @@ const DEFAULT_WEBP_TUNING = {
   denoiseFilter: 'hqdn3d=3:3:5:5',
   upgradeProfileThreshold: 0.62,
   boostThreshold: 0.84,
-  boostMaxQuality: 75,
+  boostMaxQuality: 90,
+  maxScale: 512,
+  upscaleMinQuality: 75,
   rescuePasses: 3,
 };
 
@@ -177,15 +179,18 @@ const DEFAULT_PROFILES = {
     { maxDuration: Infinity, fps: 3, scale: 160, quality: 15, denoise: true },
     { maxDuration: Infinity, fps: 2, scale: 144, quality: 13, denoise: true },
   ],
+  // Mismos fps que /s en cada duración, con más resolución y calidad; si no entra, baja un escalón
   sharp: [
-    { maxDuration: 12, fps: 15, scale: 384, quality: 55, denoise: false },
-    { maxDuration: 25, fps: 10, scale: 320, quality: 45, denoise: false },
-    { maxDuration: 45, fps: 7, scale: 288, quality: 38, denoise: false },
-    { maxDuration: 80, fps: 5, scale: 256, quality: 32, denoise: false },
-    { maxDuration: 130, fps: 3.5, scale: 256, quality: 28, denoise: false },
-    { maxDuration: 200, fps: 2.5, scale: 224, quality: 26, denoise: true },
-    { maxDuration: Infinity, fps: 1.5, scale: 224, quality: 22, denoise: true },
-    { maxDuration: Infinity, fps: 1, scale: 192, quality: 20, denoise: true },
+    { maxDuration: 8, fps: 30, scale: 448, quality: 62, denoise: false },
+    { maxDuration: 12, fps: 24, scale: 448, quality: 56, denoise: false },
+    { maxDuration: 20, fps: 20, scale: 384, quality: 50, denoise: false },
+    { maxDuration: 35, fps: 16, scale: 320, quality: 42, denoise: false },
+    { maxDuration: 60, fps: 14, scale: 256, quality: 34, denoise: false },
+    { maxDuration: 95, fps: 10, scale: 240, quality: 28, denoise: false },
+    { maxDuration: 130, fps: 7, scale: 224, quality: 24, denoise: false },
+    { maxDuration: 200, fps: 4.5, scale: 224, quality: 22, denoise: true },
+    { maxDuration: Infinity, fps: 2.5, scale: 192, quality: 20, denoise: true },
+    { maxDuration: Infinity, fps: 1.5, scale: 176, quality: 18, denoise: true },
   ],
 };
 
@@ -349,6 +354,8 @@ function applyExternalSettings(raw) {
     upgradeProfileThreshold: pickNumber(tuning.upgradeProfileThreshold, DEFAULT_WEBP_TUNING.upgradeProfileThreshold, 0, 1),
     boostThreshold: pickNumber(tuning.boostThreshold, DEFAULT_WEBP_TUNING.boostThreshold, 0, 1),
     boostMaxQuality: Math.round(pickNumber(tuning.boostMaxQuality, DEFAULT_WEBP_TUNING.boostMaxQuality, 1, 100)),
+    maxScale: Math.round(pickNumber(tuning.maxScale, DEFAULT_WEBP_TUNING.maxScale, 64, 512) / 16) * 16,
+    upscaleMinQuality: Math.round(pickNumber(tuning.upscaleMinQuality, DEFAULT_WEBP_TUNING.upscaleMinQuality, 1, 100)),
     rescuePasses: Math.round(pickNumber(tuning.rescuePasses, DEFAULT_WEBP_TUNING.rescuePasses, 0, 10)),
   };
 
@@ -2733,6 +2740,8 @@ async function convertVideoToAnimatedWebp(inputPath, outputPath, commandSpec) {
   let passes = 0;
   // Detalle de cada pasada para el log: "320px 24fps q44 c4 → 773KB 3.9s"
   const passDetails = [];
+  // Peso de cada pasada (resolución, fps, calidad) para estimar la siguiente
+  const history = [];
   const formatFps = (fps) => Number(Math.max(0.5, Math.min(fps, sourceFps)).toFixed(2));
 
   // Estimación del peso de una pasada a partir de otra ya hecha con la misma resolución.
@@ -2769,6 +2778,7 @@ async function convertVideoToAnimatedWebp(inputPath, outputPath, commandSpec) {
     passDetails.push(
       `${scale}px ${cleanFps}fps q${quality} c${compressionLevel} → ${(buffer.length / 1024).toFixed(0)}KB ${((Date.now() - passStartedAt) / 1000).toFixed(1)}s${maxBytes > 0 && buffer.length > maxBytes ? ' (excede)' : ''}`
     );
+    history.push({ width: scale, fps: cleanFps, quality, denoise: Boolean(denoise), bytes: buffer.length });
     return {
       buffer,
       width: scale,
@@ -2780,6 +2790,84 @@ async function convertVideoToAnimatedWebp(inputPath, outputPath, commandSpec) {
       passDetails,
       ...(isLoop ? { clipDuration, clipStart } : {}),
     };
+  };
+
+  // Llenar el tope: el sticker sale con la calidad más alta que entra a su resolución y fps.
+  // Si a la resolución máxima de la tabla ya sobraría para calidad alta, prueba 512 px (lienzo de WhatsApp).
+  const FILL_TARGET = 0.95; // a qué parte del tope se apunta al estimar
+  const FILL_DONE = 0.88;   // por encima de esto ya no vale otra pasada
+  const sameShape = (a, b) => a.width === b.width && a.fps === b.fps && a.denoise === b.denoise;
+
+  // Cuánto crece el peso por punto de calidad (en logaritmo), medido con dos pasadas reales de igual
+  // resolución y fps; si no hay, ~2.5 % por punto (prudente: se queda corto antes que pasarse)
+  const qualitySlope = (base) => {
+    const slopeOf = (a, b) => Math.log(b.bytes / a.bytes) / (b.quality - a.quality);
+    const valid = (s) => Number.isFinite(s) && s > 0;
+    const clamp = (s) => Math.min(0.08, Math.max(0.008, s));
+    const same = history.filter((h) => sameShape(h, base) && h.quality !== base.quality);
+    if (same.length > 0) {
+      const nearest = same.reduce((a, b) => (Math.abs(b.quality - base.quality) < Math.abs(a.quality - base.quality) ? b : a));
+      const s = slopeOf(base, nearest);
+      if (valid(s)) return clamp(s);
+    }
+    for (let i = history.length - 1; i > 0; i -= 1) {
+      for (let j = i - 1; j >= 0; j -= 1) {
+        if (sameShape(history[i], history[j]) && history[i].quality !== history[j].quality) {
+          const s = slopeOf(history[j], history[i]);
+          if (valid(s)) return clamp(s);
+        }
+      }
+    }
+    return 0.025;
+  };
+  const qualityFor = (base, targetBytes) => base.quality + Math.log(targetBytes / base.bytes) / qualitySlope(base);
+  const asPoint = (r) => ({ width: r.width, fps: r.fps, quality: r.quality, denoise: r.denoise, bytes: r.buffer.length });
+
+  const spendLeftover = async (start) => {
+    let best = start;
+    if (best.buffer.length >= maxBytes * FILL_DONE) return best;
+    const reencode = (shape, quality) => encodePass({
+      scale: shape.width,
+      fps: shape.fps,
+      quality,
+      denoise: shape.denoise,
+      compressionLevel: defaultCompression,
+    });
+
+    // 1) Más resolución, solo con contenido liviano: si a esta resolución entraría calidad alta.
+    //    /nitido la prefiere antes (acepta 10 puntos menos). A 512 se aceptan hasta 8 puntos menos
+    //    de calidad que la puerta: con más caída, en video real 448 sale más nítido.
+    const topScale = Math.max(...profiles.map((p) => p.scale));
+    const maxScale = WEBP_TUNING.maxScale;
+    const gateQuality = isSharp ? WEBP_TUNING.upscaleMinQuality - 10 : WEBP_TUNING.upscaleMinQuality;
+    const minQuality = gateQuality - 8;
+    if (maxScale > best.width && best.width >= topScale
+      && qualityFor(asPoint(best), maxBytes * FILL_TARGET) >= gateQuality) {
+      // Medido: de 448 a 512 (1.31× el área) el peso sube ~1.2× a igual calidad
+      const growth = ((maxScale / best.width) ** 2) ** 0.7;
+      let quality = Math.min(WEBP_TUNING.boostMaxQuality, Math.floor(qualityFor(asPoint(best), (maxBytes * FILL_TARGET) / growth)));
+      for (let attempt = 0; attempt < 2 && quality >= minQuality; attempt += 1) {
+        const big = await reencode({ ...best, width: maxScale }, quality);
+        if (big.buffer.length <= maxBytes) {
+          best = big;
+          break;
+        }
+        quality = Math.min(quality - 2, Math.floor(qualityFor(asPoint(big), maxBytes * FILL_TARGET)));
+      }
+    }
+
+    // 2) Más calidad con la resolución y fps finales (hasta 2 pasadas)
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      if (best.buffer.length >= maxBytes * FILL_DONE) break;
+      // Nunca repetir una calidad que ya se pasó del tope con esta misma forma
+      const failed = history.filter((h) => sameShape(h, best) && h.bytes > maxBytes).map((h) => h.quality);
+      const ceiling = Math.min(WEBP_TUNING.boostMaxQuality, failed.length > 0 ? Math.min(...failed) - 1 : Infinity);
+      const quality = Math.min(ceiling, Math.floor(qualityFor(asPoint(best), maxBytes * FILL_TARGET)));
+      if (quality < best.quality + 2) break;
+      const fuller = await reencode(best, quality);
+      if (fuller.buffer.length <= maxBytes) best = fuller;
+    }
+    return best;
   };
 
   const firstProfile = profiles[startIndex];
@@ -2857,6 +2945,7 @@ async function convertVideoToAnimatedWebp(inputPath, outputPath, commandSpec) {
       }
     }
 
+    bestValid = await spendLeftover(bestValid);
     bestValid.passes = passes;
     return bestValid;
   }
@@ -2905,6 +2994,7 @@ async function convertVideoToAnimatedWebp(inputPath, outputPath, commandSpec) {
         }
       }
 
+      bestValid = await spendLeftover(bestValid);
       bestValid.passes = passes;
       return bestValid;
     }
@@ -3965,7 +4055,7 @@ async function handleTikTokStickerJob(msg, parsed, ackPromise = null) {
       sock,
       jid,
       msg,
-      `Usa *${p}tktk enlace* pegando un enlace de TikTok (o responde a un mensaje que tenga el enlace con *${p}tktk*).\n\nEjemplos:\n• *${p}tktk https://vm.tiktok.com/...*\n• *${p}tktk https://vm.tiktok.com/... 2* (sin recorte)\n• *${p}tktk https://vm.tiktok.com/... medio* (punto medio entre fluido y nítido)\n• *${p}tktk https://vm.tiktok.com/... loop* (bucle corto fluido + audio completo)\n• *${p}tktk https://vm.tiktok.com/... fijo* (imagen estática + audio completo)\n• *${p}tktk https://vm.tiktok.com/... nitido* (más nitidez, menos FPS)`
+      `Usa *${p}tktk enlace* pegando un enlace de TikTok (o responde a un mensaje que tenga el enlace con *${p}tktk*).\n\nEjemplos:\n• *${p}tktk https://vm.tiktok.com/...*\n• *${p}tktk https://vm.tiktok.com/... 2* (sin recorte)\n• *${p}tktk https://vm.tiktok.com/... medio* (punto medio entre fluido y nítido)\n• *${p}tktk https://vm.tiktok.com/... loop* (bucle corto fluido + audio completo)\n• *${p}tktk https://vm.tiktok.com/... fijo* (imagen estática + audio completo)\n• *${p}tktk https://vm.tiktok.com/... nitido* (más nitidez, mismos FPS si entra)`
     );
     return;
   }
