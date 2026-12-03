@@ -4835,6 +4835,16 @@ function checkMessageStall() {
 
 setInterval(checkMessageStall, STALL_CHECK_MS);
 
+// Tipos de sincronización inicial que se aceptan del teléfono. Traen la tabla número ↔ LID (y los nombres),
+// que Baileys necesita para no desfasar la sesión. Se dejan fuera el historial de chats (RECENT, FULL,
+// ON_DEMAND) y los estados: pesan mucho y el bot no los usa. Los mensajes que vienen aquí salen como
+// 'messaging-history.set' (el bot no lo escucha), nunca como mensajes nuevos: no se responden comandos viejos.
+const MINIMAL_HISTORY_SYNC_TYPES = new Set([
+  proto.HistorySync.HistorySyncType.INITIAL_BOOTSTRAP,
+  proto.HistorySync.HistorySyncType.PUSH_NAME,
+  proto.HistorySync.HistorySyncType.NON_BLOCKING_DATA,
+]);
+
 async function startBot() {
   if (isStarting) return;
   isStarting = true;
@@ -4865,7 +4875,9 @@ async function startBot() {
       browser: Browsers.ubuntu('Chrome'),
       markOnlineOnConnect: false,
       syncFullHistory: false,
-      shouldSyncHistoryMessage: () => false,
+      // Sincronización mínima con el teléfono: solo lo que trae la tabla número ↔ LID y los nombres.
+      // Con todo apagado Baileys avisa "DANGER ... INSTABILITY AND SESSION ERRORS".
+      shouldSyncHistoryMessage: ({ syncType }) => MINIMAL_HISTORY_SYNC_TYPES.has(syncType),
       maxMsgRetryCount: 2,
       shouldIgnoreJid,
       msgRetryCounterCache,
