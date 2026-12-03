@@ -2,6 +2,7 @@ import crypto from 'node:crypto';
 import { execFile } from 'node:child_process';
 import dns from 'node:dns';
 import fs from 'node:fs/promises';
+import { appendFileSync, renameSync, statSync } from 'node:fs';
 import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
@@ -572,10 +573,53 @@ function logThrottled(level, key, ...args) {
   logLine(level, ...args);
 }
 
+// Diagnóstico: todo lo que Baileys hace por dentro va a baileys-debug.log (aparte de bot.log),
+// para ver dónde se traba si deja de procesar mensajes. Rota a baileys-debug.1.log al pasar 20 MB.
+// Nivel en .env: BAILEYS_LOG_LEVEL=debug (por defecto) | info | warn | error (solo errores).
+const BAILEYS_DEBUG_FILE = path.resolve('./baileys-debug.log');
+const BAILEYS_DEBUG_OLD_FILE = path.resolve('./baileys-debug.1.log');
+const BAILEYS_DEBUG_MAX_BYTES = 20 * 1024 * 1024;
+const BAILEYS_DEBUG_MAX_LINE = 2000;
+const BAILEYS_LOG_LEVELS = { trace: 10, debug: 20, info: 30, warn: 40, error: 50, fatal: 60 };
+const BAILEYS_LOG_LEVEL = Object.hasOwn(BAILEYS_LOG_LEVELS, process.env.BAILEYS_LOG_LEVEL || '')
+  ? process.env.BAILEYS_LOG_LEVEL
+  : 'debug';
+let baileysDebugBytes = null;
+
+function writeBaileysDebug(obj) {
+  try {
+    if (baileysDebugBytes === null) {
+      try {
+        baileysDebugBytes = statSync(BAILEYS_DEBUG_FILE).size;
+      } catch {
+        baileysDebugBytes = 0;
+      }
+    }
+    const { level, time, msg, pid, hostname, ...rest } = obj;
+    const levelName = Object.keys(BAILEYS_LOG_LEVELS).find((k) => BAILEYS_LOG_LEVELS[k] === level) || level;
+    const extra = Object.keys(rest).length > 0 ? ` ${JSON.stringify(rest)}` : '';
+    let line = `[${new Date(time || Date.now()).toISOString()}] [${String(levelName).toUpperCase()}] ${msg || ''}${extra}`;
+    if (line.length > BAILEYS_DEBUG_MAX_LINE) line = `${line.slice(0, BAILEYS_DEBUG_MAX_LINE)}…`;
+    line += '\n';
+    if (baileysDebugBytes + line.length > BAILEYS_DEBUG_MAX_BYTES) {
+      try {
+        renameSync(BAILEYS_DEBUG_FILE, BAILEYS_DEBUG_OLD_FILE);
+      } catch {}
+      baileysDebugBytes = 0;
+    }
+    // Síncrono para que las líneas queden en orden y no se pierdan si el proceso se cierra
+    appendFileSync(BAILEYS_DEBUG_FILE, line);
+    baileysDebugBytes += Buffer.byteLength(line);
+  } catch {}
+}
+
 const baileysLogStream = {
   write(chunk) {
     try {
       const obj = JSON.parse(chunk);
+      writeBaileysDebug(obj);
+      // A bot.log solo van los errores, como siempre
+      if (!(obj.level >= BAILEYS_LOG_LEVELS.error)) return;
       const msg = obj.msg || obj.err?.message || 'Baileys error';
       const detail = obj.err?.message || obj.error?.message || (typeof obj.error === 'string' ? obj.error : '');
       const sender = obj.sender || obj.key?.remoteJid || '';
@@ -590,7 +634,7 @@ const baileysLogStream = {
   },
 };
 
-const logger = pino({ level: 'error' }, baileysLogStream);
+const logger = pino({ level: BAILEYS_LOG_LEVEL }, baileysLogStream);
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 const randomBetween = (min, max) => min + Math.floor(Math.random() * (max - min + 1));
 
@@ -4723,6 +4767,74 @@ function scheduleReconnect() {
   }, delayMs);
 }
 
+// Vigilante de atascos. Baileys procesa los mensajes entrantes de a uno, en fila: si uno se queda
+// esperando algo que nunca llega, todos los siguientes quedan trabados sin ningún error, aunque la
+// conexión siga abierta (el bot "conectado" pero sordo). Si WhatsApp entregó mensajes y ninguno
+// salió procesado en STALL_AFTER_MS, se rehace la conexión (la sesión no se toca).
+const STALL_MIN_PENDING = 2;
+const STALL_AFTER_MS = 2 * 60_000;
+const STALL_CHECK_MS = 30_000;
+// Si se vuelve a trabar seguido (ej. el mismo mensaje entregado otra vez), espera más antes de reintentar
+const STALL_EXTRA_WAIT_MS = [0, 3 * 60_000, 10 * 60_000, 30 * 60_000];
+const stallWatch = { pending: 0, firstAt: 0, first: null, restarts: 0 };
+
+function resetStallPending() {
+  stallWatch.pending = 0;
+  stallWatch.firstAt = 0;
+  stallWatch.first = null;
+}
+
+// Un mensaje que WhatsApp entregó a esta conexión (antes de que Baileys lo procese)
+function noteIncomingMessageNode(sock, node) {
+  if (sock !== activeSock) return;
+  const attrs = node?.attrs || {};
+  // Los chats que se ignoran a propósito nunca llegan a messages.upsert
+  if (attrs.from && shouldIgnoreJid(attrs.from)) return;
+  if (stallWatch.pending === 0) {
+    stallWatch.firstAt = Date.now();
+    stallWatch.first = {
+      id: attrs.id,
+      from: attrs.from,
+      participant: attrs.participant,
+      type: attrs.type,
+      offline: attrs.offline !== undefined,
+    };
+  }
+  stallWatch.pending += 1;
+}
+
+// Baileys terminó de procesar al menos un mensaje: la fila avanza
+function noteMessagesProcessed(sock) {
+  if (sock !== activeSock) return;
+  resetStallPending();
+  stallWatch.restarts = 0;
+}
+
+function checkMessageStall() {
+  if (!activeSock || !isSocketOpen || isStarting) return;
+  if (stallWatch.pending < STALL_MIN_PENDING) return;
+  const waitMs = STALL_AFTER_MS + STALL_EXTRA_WAIT_MS[Math.min(stallWatch.restarts, STALL_EXTRA_WAIT_MS.length - 1)];
+  const ageMs = Date.now() - stallWatch.firstAt;
+  if (ageMs < waitMs) return;
+
+  const first = stallWatch.first || {};
+  stallWatch.restarts += 1;
+  logLine(
+    'WARN',
+    `[ATASCO] ${stallWatch.pending} mensaje(s) recibidos sin procesar hace ${Math.round(ageMs / 1000)}s. ` +
+      `Primero: id ${first.id || '?'} de ${first.from || '?'}${first.participant ? ` (${first.participant})` : ''}` +
+      `${first.type ? `, tipo ${first.type}` : ''}${first.offline ? ', pendiente de cuando estaba apagado' : ''}. ` +
+      `Rehaciendo la conexión (vez ${stallWatch.restarts} seguida; detalle en baileys-debug.log)`
+  );
+  resetStallPending();
+  startBot().catch((err) => {
+    logThrottled('ERR', 'stall-reconnect-fail', `[ATASCO] No se pudo rehacer la conexión: ${err?.message || err}`);
+    scheduleReconnect();
+  });
+}
+
+setInterval(checkMessageStall, STALL_CHECK_MS);
+
 async function startBot() {
   if (isStarting) return;
   isStarting = true;
@@ -4762,6 +4874,9 @@ async function startBot() {
     });
 
     activeSock = sock;
+    resetStallPending();
+    // Vigilante de atascos: cuenta lo que entrega WhatsApp (los listeners de Baileys siguen igual)
+    sock.ws.on('CB:message', (node) => noteIncomingMessageNode(sock, node));
     sock.ev.on('creds.update', saveCreds);
     sock.ev.on('group-participants.update', (update) => {
       if (update?.id) groupMetaCache.del(normalizeGroupJid(update.id));
@@ -4833,6 +4948,7 @@ async function startBot() {
     });
 
     sock.ev.on('messages.upsert', async ({ messages, type }) => {
+      noteMessagesProcessed(sock); // cualquier tipo (también 'append') cuenta como avance
       if (sock !== activeSock || type !== 'notify') return;
 
       for (const msg of messages) {
