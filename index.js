@@ -421,6 +421,8 @@ const POSITIONS = {
   4: { mode: 'crop', yFactor: 0, posLabel: 'arriba' },
   5: { mode: 'crop', yFactor: 0.75, posLabel: 'medio-abajo' },
   6: { mode: 'crop', yFactor: 1, posLabel: 'abajo' },
+  // Recorte vertical 4:5 (un poco más alto que ancho) centrado sobre lienzo cuadrado transparente
+  7: { mode: 'portrait', aspectW: 4, aspectH: 5, yFactor: 0.5, posLabel: 'vertical 4:5' },
 };
 
 function buildPositionedCommands(prefix, extraSpec, labelPrefix, includeBase = false) {
@@ -442,11 +444,11 @@ function buildPositionedCommands(prefix, extraSpec, labelPrefix, includeBase = f
   return map;
 }
 
-// /s1–/s6: stickers con audio (altos FPS con rescate automático < 1 MiB)
+// /s1–/s7: stickers con audio (altos FPS con rescate automático < 1 MiB)
 const COMMANDS = buildPositionedCommands('s', {}, 'cuadrado');
 COMMANDS['/s2'].label = 'completo';
 
-// /largo1–/largo6, /medio1–/medio6 y /nitido1–/nitido6: compresión extrema (< 1 MiB) para videos largos
+// /largo1–/largo7, /medio1–/medio7 y /nitido1–/nitido7: compresión extrema (< 1 MiB) para videos largos
 const LONG_STICKER_COMMANDS = {
   ...buildPositionedCommands('largo', { strategy: 'fluid' }, 'largo fluido', true),
   ...buildPositionedCommands('medio', { strategy: 'medium' }, 'medio', true),
@@ -454,7 +456,7 @@ const LONG_STICKER_COMMANDS = {
   ...buildPositionedCommands('nítido', { strategy: 'sharp' }, 'largo nítido', true),
 };
 
-// /fijo y /fijo1–/fijo6: sticker estático 512×512 con audio completo o música larga
+// /fijo y /fijo1–/fijo7: sticker estático 512×512 con audio completo o música larga
 const STATIC_STICKER_COMMANDS = buildPositionedCommands('fijo', { strategy: 'static' }, 'estático', true);
 
 // /r1–/r5: recorte cuadrado en formato original (no sticker)
@@ -480,11 +482,11 @@ function buildHelpText({ isSelf = false } = {}) {
     `Prefijos: ${prefixes.join('  ')}`,
     '',
     '*🔊 Stickers con audio* (responde a un video, o imagen + audio)',
-    `• *${p}s1*–*${p}s6* — rápido, altos FPS`,
+    `• *${p}s1*–*${p}s7* — rápido, altos FPS`,
     `• *${p}largo* · *${p}medio* · *${p}nitido* — videos largos (< 1 MB)`,
     `• *${p}loop* — bucle corto + audio completo (ej: *${p}loop 10 0:45*)`,
     `• *${p}fijo* — imagen fija + audio largo (imagen sola = guarda portada)`,
-    '  Posiciones: 1 centro · 2 completo · 3-6 encuadres',
+    '  Posiciones: 1 centro · 2 completo · 3-6 encuadres · 7 vertical 4:5',
     '',
     '*📥 TikTok y descargas*',
     `• *${p}tktk enlace* — TikTok a sticker con audio`,
@@ -1191,7 +1193,7 @@ function parseCommandPrefix(text, prefixes = CONFIG.commandPrefixes) {
 
 function parseLoopCommand(tokens) {
   const firstToken = tokens[0]?.toLowerCase() || '';
-  const match = firstToken.match(/^\/loop([1-6])?$/);
+  const match = firstToken.match(/^\/loop([1-7])?$/);
   if (!match) return null;
 
   const posNum = match[1] ? Number.parseInt(match[1], 10) : 1;
@@ -1306,7 +1308,7 @@ function extractTikTokUrl(text) {
 
 function parseTikTokCommand(msg, content, text, tokens) {
   const firstToken = tokens[0]?.toLowerCase() || '';
-  const match = firstToken.match(/^\/tktk([1-6])?$/);
+  const match = firstToken.match(/^\/tktk([1-7])?$/);
   if (!match) return null;
 
   let posNum = match[1] ? Number.parseInt(match[1], 10) : 1;
@@ -1346,7 +1348,7 @@ function parseTikTokCommand(msg, content, text, tokens) {
         loopStart = parsedTime.seconds;
       } else if (parsedTime.kind === 'seconds') {
         loopSeconds = clampLoopDuration(parsedTime.seconds);
-      } else if (/^[1-6]$/.test(tok) && (!posExplicit || strategy !== 'loop')) {
+      } else if (/^[1-7]$/.test(tok) && (!posExplicit || strategy !== 'loop')) {
         posNum = Number.parseInt(tok, 10);
         posExplicit = true;
       } else if (strategy === 'loop' && loopSeconds === null) {
@@ -2001,6 +2003,20 @@ function buildVisualFilter(commandSpec, size, fps = null, options = {}) {
       'format=rgba',
       `pad=${size}:${size}:(ow-iw)/2:(oh-ih)/2:color=0x00000000`
     );
+  } else if (commandSpec.mode === 'portrait') {
+    // Recorta la fuente a la proporción pedida (ej. 4:5), la escala al alto del lienzo
+    // y la centra sobre un lienzo cuadrado transparente: WhatsApp siempre pinta los stickers en un cuadro.
+    const aw = commandSpec.aspectW || 4;
+    const ah = commandSpec.aspectH || 5;
+    const targetW = Math.max(2, Math.round((size * aw) / ah / 2) * 2);
+    filters.push(
+      `crop=floor(min(iw\\,ih*${aw}/${ah})/2)*2:floor(min(ih\\,iw*${ah}/${aw})/2)*2:(iw-ow)/2:(ih-oh)*${commandSpec.yFactor ?? 0.5}`,
+      `scale=${targetW}:${size}:flags=${scaleFlags}`,
+      'setsar=1',
+      ...(options.denoise ? [WEBP_TUNING.denoiseFilter] : []),
+      'format=rgba',
+      `pad=${size}:${size}:(ow-iw)/2:(oh-ih)/2:color=0x00000000`
+    );
   } else {
     // La coma escapada (\,) evita que FFmpeg divida min(iw,ih) como filtros separados
     filters.push(
@@ -2399,7 +2415,13 @@ async function convertVideoToAnimatedWebp(inputPath, outputPath, commandSpec) {
   return lastResult;
 }
 
-async function addStickerExif(webpBuffer, packName, authorName) {
+// Hash que WhatsApp usa para enlazar un sticker con su sonido: Base64 del SHA-256 del audio en claro
+// (el mismo valor que fileSha256 del audioMessage).
+function computeSoundSha256(audioBuffer) {
+  return crypto.createHash('sha256').update(audioBuffer).digest('base64');
+}
+
+async function addStickerExif(webpBuffer, packName, authorName, soundSha256 = null) {
   const img = new Webp.Image();
   await img.load(webpBuffer);
 
@@ -2409,6 +2431,12 @@ async function addStickerExif(webpBuffer, packName, authorName) {
     'sticker-pack-publisher': authorName,
     emojis: ['🔊'],
   };
+  // WhatsApp Android lee "sound-sha256" del EXIF para guardar el sticker con su sonido (favoritos).
+  // Si falta, al guardarlo tiene que crear una copia del sticker y, si eso falla, lo guarda sin sonido.
+  // Solo acepta hasta 64 caracteres; el JSON completo debe pesar como máximo 2048 bytes.
+  if (soundSha256 && soundSha256.length <= 64) {
+    payload['sound-sha256'] = soundSha256;
+  }
 
   // Cabecera TIFF little-endian con tag 0x5741 ("WA") requerida por WhatsApp
   const exifHeader = Buffer.from([
@@ -2588,7 +2616,7 @@ function scheduleReaction(msg, emoji) {
 function isKnownCommand(cmd) {
   if (!cmd) return false;
   if (['/id', '/gid', '/help', '/ayuda', '/dl', '/descargar'].includes(cmd)) return true;
-  if (/^\/tktk[1-6]?$/.test(cmd) || /^\/loop[1-6]?$/.test(cmd)) return true;
+  if (/^\/tktk[1-7]?$/.test(cmd) || /^\/loop[1-7]?$/.test(cmd)) return true;
   return Boolean(
     COMMANDS[cmd]
     || LONG_STICKER_COMMANDS[cmd]
@@ -2762,6 +2790,13 @@ async function sendAudioSticker(
     directPath: audioMedia.audioMessage.directPath,
     mediaKeyTimestamp: audioMedia.audioMessage.mediaKeyTimestamp,
   };
+
+  // El "sound-sha256" escrito en el EXIF debe coincidir con el fileSha256 que se sube;
+  // si no coinciden, WhatsApp no reconocerá el enlace sticker↔sonido al guardarlo.
+  const uploadedSoundSha = Buffer.from(audioMedia.audioMessage.fileSha256 || []).toString('base64');
+  if (uploadedSoundSha !== computeSoundSha256(audioBuffer)) {
+    logLine('WARN', `[SOUND-SHA256] El hash del audio subido no coincide con el del EXIF (${uploadedSoundSha.slice(0, 12)}…)`);
+  }
 
   const enrichedStickerMessage = {
     ...stickerMedia.stickerMessage,
@@ -3141,8 +3176,8 @@ async function handleStickerJob(msg, content, commandName, commandSpec, ackPromi
     }
 
     const modesHelp = commandSpec.strategy
-      ? `Fluido (< 1 MB): ${p}largo o ${p}largo1 centro | ${p}largo2 completo | ${p}largo3 medio-arriba | ${p}largo4 arriba | ${p}largo5 medio-abajo | ${p}largo6 abajo\nMedio (< 1 MB): ${p}medio o ${p}medio1..6\nNítido (< 1 MB): ${p}nitido o ${p}nitido1..6 (o ${p}largo1 n)`
-      : `Modos: ${p}s1 centro | ${p}s2 completo | ${p}s3 medio-arriba | ${p}s4 arriba | ${p}s5 medio-abajo | ${p}s6 abajo`;
+      ? `Fluido (< 1 MB): ${p}largo o ${p}largo1 centro | ${p}largo2 completo | ${p}largo3 medio-arriba | ${p}largo4 arriba | ${p}largo5 medio-abajo | ${p}largo6 abajo | ${p}largo7 vertical 4:5\nMedio (< 1 MB): ${p}medio o ${p}medio1..7\nNítido (< 1 MB): ${p}nitido o ${p}nitido1..7 (o ${p}largo1 n)`
+      : `Modos: ${p}s1 centro | ${p}s2 completo | ${p}s3 medio-arriba | ${p}s4 arriba | ${p}s5 medio-abajo | ${p}s6 abajo | ${p}s7 vertical 4:5`;
 
     await sendHumanTextReply(
       sock,
@@ -3298,7 +3333,7 @@ async function handleStickerJob(msg, content, commandName, commandSpec, ackPromi
 
     steps.mark('conversión');
     logPassDetails(msg, commandName, webpResult);
-    const taggedWebp = await addStickerExif(webpResult.buffer, CONFIG.packName, CONFIG.authorName);
+    const taggedWebp = await addStickerExif(webpResult.buffer, CONFIG.packName, CONFIG.authorName, computeSoundSha256(audioResult.buffer));
 
     if (CONFIG.webpHardLimitBytes > 0 && taggedWebp.length > CONFIG.webpHardLimitBytes) {
       await waitAfterAck(ackPromise, delayPromise);
@@ -3476,7 +3511,7 @@ async function handleTikTokStickerJob(msg, parsed, ackPromise = null) {
 
     steps.mark('conversión');
     logPassDetails(msg, parsed.commandName, webpResult);
-    const taggedWebp = await addStickerExif(webpResult.buffer, CONFIG.packName, CONFIG.authorName);
+    const taggedWebp = await addStickerExif(webpResult.buffer, CONFIG.packName, CONFIG.authorName, computeSoundSha256(audioResult.buffer));
 
     if (CONFIG.webpHardLimitBytes > 0 && taggedWebp.length > CONFIG.webpHardLimitBytes) {
       await waitAfterAck(ackPromise, delayPromise);
@@ -4132,7 +4167,7 @@ async function startBot() {
         reconnectAttempts = 0;
         logLine(
           'INFO',
-          `[CONECTADO] Bot activo (${CONFIG.botNumber}) | Privado: ${CONFIG.privateOnlyOwnerAndSelf ? 'solo dueño+propio' : 'todos'} | Grupos: ${CONFIG.respondInGroupsOnlySelf ? `por permiso (|permiso-on) · ${dynamicAllowedGroups.size + CONFIG.allowedGroupJids.length} habilitado(s) · ACK ${CONFIG.groupAckMode} · cooldown ${Math.round(CONFIG.groupUserCooldownMs / 1000)}s` : 'desactivado'} | Tope/min: ${CONFIG.maxStickersPerMinutePerUser || '∞'} por usuario · ${CONFIG.maxStickersPerMinuteGlobal || '∞'} total | Prefijos: ${CONFIG.commandPrefixes.join(' ')} | Comandos: /s1..6, /largo[1..6], /medio[1..6], /nitido[1..6], /loop[1..6], /fijo[1..6], /tktk, /dl, /descargar, /r1..5, /borde, /id, /help`
+          `[CONECTADO] Bot activo (${CONFIG.botNumber}) | Privado: ${CONFIG.privateOnlyOwnerAndSelf ? 'solo dueño+propio' : 'todos'} | Grupos: ${CONFIG.respondInGroupsOnlySelf ? `por permiso (|permiso-on) · ${dynamicAllowedGroups.size + CONFIG.allowedGroupJids.length} habilitado(s) · ACK ${CONFIG.groupAckMode} · cooldown ${Math.round(CONFIG.groupUserCooldownMs / 1000)}s` : 'desactivado'} | Tope/min: ${CONFIG.maxStickersPerMinutePerUser || '∞'} por usuario · ${CONFIG.maxStickersPerMinuteGlobal || '∞'} total | Prefijos: ${CONFIG.commandPrefixes.join(' ')} | Comandos: /s1..7, /largo[1..7], /medio[1..7], /nitido[1..7], /loop[1..7], /fijo[1..7], /tktk, /dl, /descargar, /r1..5, /borde, /id, /help`
         );
       }
 
@@ -4327,7 +4362,7 @@ async function startBot() {
 
         let longKey = firstToken;
         if (
-          /^\/largo[1-6]?$/.test(firstToken)
+          /^\/largo[1-7]?$/.test(firstToken)
           && (secondToken === 'n' || secondToken === 'nitido' || secondToken === 'nítido')
         ) {
           longKey = `/nitido${firstToken.slice(6)}`;
