@@ -110,6 +110,8 @@ const DEFAULT_CONFIG = {
   ffmpegTimeoutMs: 300_000,
   networkOpTimeoutMs: 15_000,
   maxAckWaitMs: 4_000,
+  // Quita la pantalla final de TikTok (logo + @usuario) en los stickers hechos desde videos
+  trimTikTokOutro: true,
 };
 
 // sharp se carga bajo demanda: si no está instalado, el resto del bot sigue funcionando.
@@ -274,6 +276,7 @@ function applyExternalSettings(raw) {
   const downloader = src.downloader && typeof src.downloader === 'object' ? src.downloader : {};
   const antiBan = src.antiBan && typeof src.antiBan === 'object' ? src.antiBan : {};
   const timeouts = src.timeouts && typeof src.timeouts === 'object' ? src.timeouts : {};
+  const stickers = src.stickers && typeof src.stickers === 'object' ? src.stickers : {};
   // Prioridad: .env > bot.config.js > vacío
   const listOr = (envList_, cfgList) => (envList_.length > 0 ? [...envList_] : pickStringArray(cfgList, []));
 
@@ -328,6 +331,7 @@ function applyExternalSettings(raw) {
     ffmpegTimeoutMs: pickNumber(timeouts.ffmpegTimeoutMs, DEFAULT_CONFIG.ffmpegTimeoutMs, 10_000, 1_800_000),
     networkOpTimeoutMs: pickNumber(timeouts.networkOpTimeoutMs, DEFAULT_CONFIG.networkOpTimeoutMs, 2_000, 120_000),
     maxAckWaitMs: pickNumber(timeouts.maxAckWaitMs, DEFAULT_CONFIG.maxAckWaitMs, 500, 60_000),
+    trimTikTokOutro: pickBoolean(stickers.trimTikTokOutro, DEFAULT_CONFIG.trimTikTokOutro),
   };
 
   if (CONFIG.ackMaxDelayMs < CONFIG.ackMinDelayMs) {
@@ -489,6 +493,7 @@ function buildHelpText({ isSelf = false } = {}) {
     '  Posiciones: 1 centro · 2 completo · 3-6 encuadres · 7 vertical 4:5',
     `  Agrega *-border* para quitar bordes negros (ej: *${p}s1-border*, *${p}largo-border*)`,
     `  *-border2* los quita aunque tengan marca de agua o texto encima (ej: *${p}s1-border2*)`,
+    `  La pantalla final de TikTok se quita sola; agrega *-tk0* para dejarla (ej: *${p}s1-tk0*)`,
     '',
     '*📥 TikTok y descargas*',
     `• *${p}tktk enlace* — TikTok a sticker con audio`,
@@ -942,6 +947,8 @@ const BLACK_BARS_TOGGLE_COMMANDS = {
 // Sufijo por comando (cualquiera puede usarlo): /s1-border, /largo-border, /fijo3-border, /loop2-border 10...
 // -border2 = modo agresivo: corta la franja entera aunque tenga marca de agua o texto encima.
 const BLACK_BARS_SUFFIX_RE = /-borders?(2)?$/;
+// Sufijo -tk0: deja la pantalla final de TikTok en ese sticker (se combina con -border: /s1-border-tk0)
+const KEEP_TIKTOK_OUTRO_SUFFIX_RE = /-tk0$/;
 
 async function loadBlackBarsChats() {
   try {
@@ -2108,10 +2115,16 @@ async function regionMaxLuma(inputPath, seekSec, frames, region) {
 
 const BLACK_BAR_MAX_LUMA = 50;
 
-async function detectBlackBars(inputPath, { isImage = false } = {}) {
+// endAt: fin útil del video (sin la pantalla final de TikTok), para no muestrear esos segundos
+async function usableDuration(inputPath, endAt = null) {
+  const duration = await getMediaDuration(inputPath).catch(() => 0);
+  return endAt > 0 ? Math.min(duration, endAt) : duration;
+}
+
+async function detectBlackBars(inputPath, { isImage = false, endAt = null } = {}) {
   let seeks = [0];
   if (!isImage) {
-    const duration = await getMediaDuration(inputPath).catch(() => 0);
+    const duration = await usableDuration(inputPath, endAt);
     if (duration > 3) seeks = [duration * 0.15, duration * 0.5, duration * 0.85];
   }
   const boxes = (await Promise.all(seeks.map((s) => runCropdetect(inputPath, s, isImage ? 1 : 8)))).filter(Boolean);
@@ -2272,10 +2285,10 @@ function findBarsInMasks(frames, sw, sh) {
   return box;
 }
 
-async function detectBlackBarsAggressive(inputPath, { isImage = false } = {}) {
+async function detectBlackBarsAggressive(inputPath, { isImage = false, endAt = null } = {}) {
   let seeks = [0];
   if (!isImage) {
-    const duration = await getMediaDuration(inputPath).catch(() => 0);
+    const duration = await usableDuration(inputPath, endAt);
     // Más muestras que el modo normal: la marca de agua de TikTok cambia de sitio a mitad del video
     if (duration > 3) seeks = [0.1, 0.3, 0.5, 0.7, 0.9].map((f) => duration * f);
   }
@@ -2315,9 +2328,10 @@ async function detectBlackBarsAggressive(inputPath, { isImage = false } = {}) {
 async function applyBlackBarTrim(commandSpec, inputPath, msg, { isImage = false } = {}) {
   if (!commandSpec?.trimBlackBars) return commandSpec;
   const aggressive = commandSpec.trimBlackBars === 'aggressive';
+  const endAt = commandSpec.endAt || null;
   const bars = aggressive
-    ? await detectBlackBarsAggressive(inputPath, { isImage })
-    : await detectBlackBars(inputPath, { isImage });
+    ? await detectBlackBarsAggressive(inputPath, { isImage, endAt })
+    : await detectBlackBars(inputPath, { isImage, endAt });
   if (!bars) {
     logLine('INFO', `[BORDES] [${jobTag(msg)}] Sin bordes negros que quitar${aggressive ? ' (agresivo)' : ''}`);
     return commandSpec;
@@ -2327,6 +2341,124 @@ async function applyBlackBarTrim(commandSpec, inputPath, msg, { isImage = false 
     `[BORDES] [${jobTag(msg)}] Quitados bordes negros${aggressive ? ' (agresivo)' : ''} ${bars.iw}x${bars.ih} → ${bars.w}x${bars.h} (arriba ${bars.top}, abajo ${bars.bottom}, izq ${bars.left}, der ${bars.right})`
   );
   return { ...commandSpec, preCrop: { x: bars.x, y: bars.y, w: bars.w, h: bars.h } };
+}
+
+// ---------- Pantalla final de TikTok ----------
+// Los videos guardados desde TikTok terminan con unos segundos de logo + @usuario sobre un fondo
+// azul marino muy oscuro, siempre RGB ~(15,15,26) (no es negro puro). Se busca desde el final el
+// tramo continuo de fotogramas con ese fondo y se corta justo donde empieza: la duración no es fija
+// (a veces la pantalla viene recortada), así que el corte sale del video y no de un número de segundos.
+const TIKTOK_OUTRO_WINDOW_SEC = 8;      // solo se analizan los últimos segundos
+const TIKTOK_OUTRO_SIZE = 48;           // fotogramas reducidos a 48x48: solo importan proporciones
+const TIKTOK_OUTRO_MIN_BG = 0.75;       // parte mínima del fotograma con el fondo azul marino
+const TIKTOK_OUTRO_MIN_SEC = 0.2;       // un tramo más corto no cuenta (puede venir casi entera recortada)
+const TIKTOK_OUTRO_MAX_SEC = 7;
+const TIKTOK_OUTRO_END_SLACK_SEC = 0.3; // fotogramas distintos tolerados justo al final del video
+const TIKTOK_OUTRO_MAX_GAP = 2;         // fotogramas sueltos distintos tolerados dentro del tramo
+const TIKTOK_OUTRO_MIN_KEEP_SEC = 1;    // lo mínimo que debe quedar del video
+
+function classifyTikTokOutroFrame(frame, size) {
+  let bg = 0;
+  let bright = 0;
+  let brightX = 0;
+  for (let y = 0; y < size; y++) {
+    for (let x = 0; x < size; x++) {
+      const p = (y * size + x) * 3;
+      const r = frame[p];
+      const g = frame[p + 1];
+      const b = frame[p + 2];
+      if (Math.abs(r - 15) <= 9 && Math.abs(g - 15) <= 9 && Math.abs(b - 26) <= 10 && b - r >= 5) bg++;
+      if (r + g + b > 300) {
+        bright++;
+        brightX += x;
+      }
+    }
+  }
+  const total = size * size;
+  const bgShare = bg / total;
+  const brightShare = bright / total;
+  const centerX = bright ? brightX / bright / (size - 1) : 0.5;
+  return {
+    outro: bgShare >= TIKTOK_OUTRO_MIN_BG,
+    // Logo o @usuario visibles y centrados (la marca de agua normal va en una esquina)
+    logo: brightShare >= 0.005 && brightShare <= 0.2 && centerX >= 0.3 && centerX <= 0.7,
+  };
+}
+
+// Devuelve { cutAt, removed, duration } o null si el video no termina con la pantalla de TikTok
+async function detectTikTokOutro(inputPath) {
+  const duration = await getMediaDuration(inputPath).catch(() => 0);
+  if (!(duration > TIKTOK_OUTRO_MIN_KEEP_SEC + TIKTOK_OUTRO_MIN_SEC)) return null;
+  const start = Math.max(0, duration - TIKTOK_OUTRO_WINDOW_SEC);
+  const size = TIKTOK_OUTRO_SIZE;
+  let stdout;
+  let stderr;
+  try {
+    ({ stdout, stderr } = await execFileAsync('ffmpeg', [
+      '-hide_banner', '-nostats',
+      ...(start > 0 ? ['-ss', start.toFixed(3)] : []),
+      '-i', inputPath,
+      '-an', '-sn', '-dn',
+      '-vf', `scale=${size}:${size}:flags=area,showinfo`,
+      '-fps_mode', 'passthrough',
+      '-f', 'rawvideo', '-pix_fmt', 'rgb24', '-',
+    ], { encoding: 'buffer', maxBuffer: 64 * 1024 * 1024, timeout: 30_000, killSignal: 'SIGKILL' }));
+  } catch {
+    return null;
+  }
+  // Tiempo exacto de cada fotograma (relativo a "start") según showinfo
+  const times = [...stderr.toString('utf8').matchAll(/\bpts_time:\s*(-?[\d.]+)/g)].map((m) => Number(m[1]));
+  const frameBytes = size * size * 3;
+  const count = Math.min(times.length, Math.floor(stdout.length / frameBytes));
+  if (count < 3) return null;
+
+  const frames = [];
+  for (let i = 0; i < count; i++) {
+    frames.push({ t: start + times[i], ...classifyTikTokOutroFrame(stdout.subarray(i * frameBytes, (i + 1) * frameBytes), size) });
+  }
+
+  // Desde el final hacia atrás: el tramo con el fondo de TikTok tiene que llegar hasta el final
+  const lastT = frames[count - 1].t;
+  let last = count - 1;
+  while (last >= 0 && !frames[last].outro && lastT - frames[last].t <= TIKTOK_OUTRO_END_SLACK_SEC) last--;
+  if (last < 0 || !frames[last].outro) return null;
+  let first = last;
+  let gap = 0;
+  for (let j = last - 1; j >= 0; j--) {
+    if (frames[j].outro) {
+      first = j;
+      gap = 0;
+    } else if (++gap > TIKTOK_OUTRO_MAX_GAP) {
+      break;
+    }
+  }
+  // Si el tramo empieza en el primer fotograma analizado, sigue más atrás (no es la pantalla final)
+  // o es todo el video (no quedaría nada)
+  if (first === 0) return null;
+
+  // Corte a medio camino entre el último fotograma del video y el primero de la pantalla final:
+  // con -t entra el fotograma anterior y queda fuera el azul aunque los tiempos vengan redondeados
+  const cutAt = (frames[first - 1].t + frames[first].t) / 2;
+  const removed = duration - cutAt;
+  if (removed < TIKTOK_OUTRO_MIN_SEC || removed > TIKTOK_OUTRO_MAX_SEC) return null;
+  if (cutAt < TIKTOK_OUTRO_MIN_KEEP_SEC) return null;
+  // El logo o el @usuario tienen que verse en buena parte del tramo
+  const run = frames.slice(first, last + 1);
+  if (run.filter((f) => f.logo).length < run.length * 0.3) return null;
+  return { cutAt, removed, duration };
+}
+
+// Corta el video en el punto donde empieza la pantalla final de TikTok (endAt en el spec).
+// Audio y video se cortan en el mismo segundo y el inicio no se toca, así que no se desfasan.
+async function applyTikTokOutroTrim(commandSpec, inputPath, msg) {
+  if (!CONFIG.trimTikTokOutro || !commandSpec || commandSpec.keepTikTokOutro) return commandSpec;
+  const outro = await detectTikTokOutro(inputPath);
+  if (!outro) return commandSpec;
+  logLine(
+    'INFO',
+    `[TIKTOK FINAL] [${jobTag(msg)}] Quitada pantalla final de TikTok: ${outro.removed.toFixed(2)} s (video ${outro.duration.toFixed(2)} s → ${outro.cutAt.toFixed(2)} s)`
+  );
+  return { ...commandSpec, endAt: outro.cutAt };
 }
 
 function buildVisualFilter(commandSpec, size, fps = null, options = {}) {
@@ -2378,12 +2510,14 @@ function buildVisualFilter(commandSpec, size, fps = null, options = {}) {
   return filters.join(',');
 }
 
-async function convertAudioToAdaptiveOggOpus(inputPath, wavPath, outputPath, maxBytes = CONFIG.maxAudioBytes) {
+// endAt: corta el audio en ese segundo (mismo punto que el video, ej. sin la pantalla final de TikTok)
+async function convertAudioToAdaptiveOggOpus(inputPath, wavPath, outputPath, maxBytes = CONFIG.maxAudioBytes, { endAt = null } = {}) {
   // Decodificar primero a WAV PCM elimina el start_time negativo de los MP4;
   // si se omite este paso, WhatsApp en Android rechaza la reproducción del audio del sticker.
   await runFfmpeg([
     '-y',
     '-i', inputPath,
+    ...(endAt > 0 ? ['-t', endAt.toFixed(3)] : []),
     '-map', '0:a:0',
     '-vn',
     '-sn',
@@ -2455,7 +2589,7 @@ async function convertImageToWebp(inputPath, outputPath, commandSpec) {
 }
 
 async function extractVideoStaticFrameToWebp(inputPath, outputPath, commandSpec) {
-  const duration = await getMediaDuration(inputPath);
+  const duration = await usableDuration(inputPath, commandSpec.endAt);
   const seekSec = duration > 2 ? 1 : (duration > 0.6 ? 0.3 : 0);
   const vf = buildVisualFilter(commandSpec, 512);
 
@@ -2507,10 +2641,13 @@ async function readSavedStaticCover(ownerKey) {
 }
 
 async function convertVideoToAnimatedWebp(inputPath, outputPath, commandSpec) {
-  const [fullDuration, sourceFps] = await Promise.all([
+  const [mediaDuration, sourceFps] = await Promise.all([
     getMediaDuration(inputPath),
     getVideoFps(inputPath),
   ]);
+  // Sin la pantalla final de TikTok (endAt), el sticker termina antes
+  const endAt = commandSpec.endAt > 0 && commandSpec.endAt < mediaDuration ? commandSpec.endAt : null;
+  const fullDuration = endAt ?? mediaDuration;
 
   const isLoop = commandSpec.strategy === 'loop';
   const requestedLoop = commandSpec.loopSeconds || CONFIG.defaultLoopSeconds;
@@ -2568,7 +2705,7 @@ async function convertVideoToAnimatedWebp(inputPath, outputPath, commandSpec) {
       '-y',
       ...(isLoop && clipStart > 0 ? ['-ss', String(clipStart)] : []),
       '-i', inputPath,
-      ...(isLoop ? ['-t', String(clipDuration)] : []),
+      ...(isLoop ? ['-t', String(clipDuration)] : endAt ? ['-t', endAt.toFixed(3)] : []),
       '-vf', vf,
       '-c:v', 'libwebp_anim',
       '-loop', '0',
@@ -3579,13 +3716,17 @@ async function handleStickerJob(msg, content, commandName, commandSpec, ackPromi
         return;
       }
 
+      // Primero la pantalla final de TikTok: así la detección de bordes no muestrea esos segundos
+      commandSpec = await applyTikTokOutroTrim(commandSpec, videoPath, msg);
+      if (commandSpec.endAt) steps.mark('final TikTok');
       commandSpec = await applyBlackBarTrim(commandSpec, videoPath, msg);
+      const audioOptions = { endAt: commandSpec.endAt || null };
 
       if (commandSpec.strategy === 'static') {
         isAnimated = false;
         const [webpResult_, audioResult_] = await Promise.all([
           extractVideoStaticFrameToWebp(videoPath, webpPath, commandSpec),
-          convertAudioToAdaptiveOggOpus(videoPath, wavPath, audioPath),
+          convertAudioToAdaptiveOggOpus(videoPath, wavPath, audioPath, undefined, audioOptions),
         ]);
         webpResult = webpResult_;
         audioResult = audioResult_;
@@ -3593,7 +3734,7 @@ async function handleStickerJob(msg, content, commandName, commandSpec, ackPromi
         isAnimated = true;
         const [webpResult_, audioResult_] = await Promise.all([
           convertVideoToAnimatedWebp(videoPath, webpPath, commandSpec),
-          convertAudioToAdaptiveOggOpus(videoPath, wavPath, audioPath),
+          convertAudioToAdaptiveOggOpus(videoPath, wavPath, audioPath, undefined, audioOptions),
         ]);
         webpResult = webpResult_;
         audioResult = audioResult_;
@@ -3629,9 +3770,15 @@ async function handleStickerJob(msg, content, commandName, commandSpec, ackPromi
         return;
       }
 
+      // Audio sacado de un video de TikTok: sin el sonido de la pantalla final
+      if (sources.audioSource.message?.videoMessage) {
+        commandSpec = await applyTikTokOutroTrim(commandSpec, rawAudioPath, msg);
+        if (commandSpec.endAt) steps.mark('final TikTok');
+      }
+
       isAnimated = false;
       webpResult = { buffer: savedCover, width: 512, height: 512 };
-      audioResult = await convertAudioToAdaptiveOggOpus(rawAudioPath, wavPath, audioPath);
+      audioResult = await convertAudioToAdaptiveOggOpus(rawAudioPath, wavPath, audioPath, undefined, { endAt: commandSpec.endAt || null });
     } else {
       const imgPath = path.join(jobDir, 'input.img');
       const rawAudioPath = path.join(jobDir, 'input.media');
@@ -3659,11 +3806,16 @@ async function handleStickerJob(msg, content, commandName, commandSpec, ackPromi
         return;
       }
 
+      // Audio sacado de un video de TikTok: sin el sonido de la pantalla final
+      if (sources.audioSource.message?.videoMessage) {
+        commandSpec = await applyTikTokOutroTrim(commandSpec, rawAudioPath, msg);
+        if (commandSpec.endAt) steps.mark('final TikTok');
+      }
       commandSpec = await applyBlackBarTrim(commandSpec, imgPath, msg, { isImage: true });
 
       const [webpResult_, audioResult_] = await Promise.all([
         convertImageToWebp(imgPath, webpPath, commandSpec),
-        convertAudioToAdaptiveOggOpus(rawAudioPath, wavPath, audioPath),
+        convertAudioToAdaptiveOggOpus(rawAudioPath, wavPath, audioPath, undefined, { endAt: commandSpec.endAt || null }),
       ]);
       webpResult = webpResult_;
       audioResult = audioResult_;
@@ -4583,12 +4735,30 @@ async function startBot() {
         // Sufijo "-border" (ej. /s1-border): quita bordes negros solo en este sticker
         let commandToken = parsedPrefix.normalizedCommand;
         let trimBarsRequested = false; // false | true (-border) | 'aggressive' (-border2)
-        const suffixMatch = commandToken.match(BLACK_BARS_SUFFIX_RE);
-        if (suffixMatch) {
-          const baseCommand = commandToken.replace(BLACK_BARS_SUFFIX_RE, '');
-          if (isStickerCreationCommand(baseCommand)) {
+        let keepTikTokOutro = false; // sufijo -tk0
+        {
+          // Los sufijos -border/-border2 y -tk0 pueden ir en cualquier orden
+          let baseCommand = commandToken;
+          let bars = false;
+          let keepOutro = false;
+          for (let i = 0; i < 2; i++) {
+            if (!keepOutro && KEEP_TIKTOK_OUTRO_SUFFIX_RE.test(baseCommand)) {
+              baseCommand = baseCommand.replace(KEEP_TIKTOK_OUTRO_SUFFIX_RE, '');
+              keepOutro = true;
+              continue;
+            }
+            const suffixMatch = bars ? null : baseCommand.match(BLACK_BARS_SUFFIX_RE);
+            if (suffixMatch) {
+              baseCommand = baseCommand.replace(BLACK_BARS_SUFFIX_RE, '');
+              bars = suffixMatch[1] ? 'aggressive' : true;
+              continue;
+            }
+            break;
+          }
+          if ((bars || keepOutro) && isStickerCreationCommand(baseCommand)) {
             commandToken = baseCommand;
-            trimBarsRequested = suffixMatch[1] ? 'aggressive' : true;
+            trimBarsRequested = bars;
+            keepTikTokOutro = keepOutro;
           }
         }
         const normalizedTokens = [commandToken, ...tokens.slice(1)];
@@ -4630,13 +4800,21 @@ async function startBot() {
         // Quitar bordes negros: por sufijo "-border" o porque el chat tiene /borderoff (solo comandos de stickers)
         // -border2 manda sobre el modo normal del chat
         const trimBlackBars = trimBarsRequested || (isBlackBarsAutoTrimChat(jid) ? true : false);
-        const withBlackBarTrim = (spec) => (spec && trimBlackBars
-          ? {
-            ...spec,
-            trimBlackBars,
-            label: `${spec.label} sin bordes negros${trimBlackBars === 'aggressive' ? ' (agresivo)' : ''}`,
+        const withBlackBarTrim = (spec) => {
+          if (!spec) return spec;
+          let out = spec;
+          if (trimBlackBars) {
+            out = {
+              ...out,
+              trimBlackBars,
+              label: `${out.label} sin bordes negros${trimBlackBars === 'aggressive' ? ' (agresivo)' : ''}`,
+            };
           }
-          : spec);
+          if (keepTikTokOutro) {
+            out = { ...out, keepTikTokOutro: true, label: `${out.label} con final de TikTok` };
+          }
+          return out;
+        };
 
         // Anti-ban: cooldown por usuario en grupos (cuenta propia y dueño exentos)
         if (accessCheck.isGroup && !(await isExemptFromGroupCooldown(sock, msg))) {

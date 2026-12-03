@@ -64,6 +64,13 @@ export default {
     maxAckWaitMs: 4_000,
   },
 
+  stickers: {
+    // true = en los stickers hechos desde un video (/s, /largo, /medio, /nitido, /fijo, /loop) se quita sola
+    // la pantalla final de TikTok (logo + @usuario). El corte se calcula en cada video, no es fijo.
+    // Para dejarla en un sticker concreto, agrega -tk0 al comando (ej: /s1-tk0). /tktk no se toca.
+    trimTikTokOutro: true,
+  },
+
   delays: {
     minReplyDelayMs: 2000,
     extraRandomDelayMs: 1500,
