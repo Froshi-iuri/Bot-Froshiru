@@ -27,3 +27,7 @@ CONTEXTO-CHAT.md
 
 # Videos de prueba locales
 pruebas/
+
+# Voz (Piper): el entorno de Python y los modelos se instalan aparte (ver tts/LEEME.md)
+tts/venv/
+tts/voces/

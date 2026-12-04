@@ -111,6 +111,29 @@ export default {
     cookiesFile: './cookies.txt',
   },
 
+  // EXPERIMENTAL: voz para /brat-voz, /brat-mujer, /brat-es y /brat-robot (Piper, en tu PC).
+  // Instalación y licencias de las voces: tts/LEEME.md. Si Piper no está instalado, esos comandos avisan y no hacen nada más.
+  tts: {
+    // false = desactiva los comandos con voz
+    enabled: true,
+    // Python con Piper instalado. Vacío = ./tts/venv (Scripts\python.exe en Windows, bin/python en Linux y macOS)
+    python: '',
+    // Carpeta con los modelos de voz (.onnx + .onnx.json)
+    voicesDir: './tts/voces',
+    // Modelo de cada voz (nombre del archivo sin .onnx)
+    voices: {
+      hombre: 'es_MX-ald-medium',
+      mujer: 'es_MX-claude-high',
+      espana: 'es_ES-davefx-medium',
+    },
+    // Máximo de caracteres que se leen en voz alta
+    maxChars: 300,
+    // Minutos sin pedidos antes de cerrar el proceso de voz para liberar memoria
+    idleMinutes: 10,
+    // Tiempo máximo por audio en ms
+    timeoutMs: 30_000,
+  },
+
   loop: {
     defaultLoopSeconds: 8,
     minLoopSeconds: 2,

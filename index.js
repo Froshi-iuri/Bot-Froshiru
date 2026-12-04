@@ -1,5 +1,5 @@
 import crypto from 'node:crypto';
-import { execFile } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
 import dns from 'node:dns';
 import fs from 'node:fs/promises';
 import { appendFileSync, existsSync, renameSync, statSync } from 'node:fs';
@@ -96,6 +96,14 @@ const DEFAULT_CONFIG = {
   downloadMaxSendSizeMb: 60,
   downloadTimeoutMs: 120_000,
   downloadCookiesFile: './cookies.txt',
+  // Voz para /brat-voz y compañía (EXPERIMENTAL, con Piper; ver tts/LEEME.md)
+  ttsEnabled: true,
+  ttsPython: '',
+  ttsVoicesDir: './tts/voces',
+  ttsVoices: { hombre: 'es_MX-ald-medium', mujer: 'es_MX-claude-high', espana: 'es_ES-davefx-medium' },
+  ttsMaxChars: 300,
+  ttsIdleMinutes: 10,
+  ttsTimeoutMs: 30_000,
   authDir: path.resolve('./auth_session'),
   tempRoot: path.resolve('./tmp_jobs'),
   staticCoversDir: path.resolve('./static_covers'),
@@ -285,6 +293,8 @@ function applyExternalSettings(raw) {
   const antiBan = src.antiBan && typeof src.antiBan === 'object' ? src.antiBan : {};
   const timeouts = src.timeouts && typeof src.timeouts === 'object' ? src.timeouts : {};
   const stickers = src.stickers && typeof src.stickers === 'object' ? src.stickers : {};
+  const tts = src.tts && typeof src.tts === 'object' ? src.tts : {};
+  const ttsVoices = tts.voices && typeof tts.voices === 'object' ? tts.voices : {};
   // Prioridad: .env > bot.config.js > vacío
   const listOr = (envList_, cfgList) => (envList_.length > 0 ? [...envList_] : pickStringArray(cfgList, []));
 
@@ -340,6 +350,15 @@ function applyExternalSettings(raw) {
     networkOpTimeoutMs: pickNumber(timeouts.networkOpTimeoutMs, DEFAULT_CONFIG.networkOpTimeoutMs, 2_000, 120_000),
     maxAckWaitMs: pickNumber(timeouts.maxAckWaitMs, DEFAULT_CONFIG.maxAckWaitMs, 500, 60_000),
     trimTikTokOutro: pickBoolean(stickers.trimTikTokOutro, DEFAULT_CONFIG.trimTikTokOutro),
+    ttsEnabled: pickBoolean(tts.enabled, DEFAULT_CONFIG.ttsEnabled),
+    ttsPython: pickString(tts.python, DEFAULT_CONFIG.ttsPython),
+    ttsVoicesDir: pickString(tts.voicesDir, DEFAULT_CONFIG.ttsVoicesDir),
+    ttsVoices: Object.fromEntries(
+      Object.entries(DEFAULT_CONFIG.ttsVoices).map(([key, fallback]) => [key, pickString(ttsVoices[key], fallback)])
+    ),
+    ttsMaxChars: Math.round(pickNumber(tts.maxChars, DEFAULT_CONFIG.ttsMaxChars, 10, 1000)),
+    ttsIdleMinutes: pickNumber(tts.idleMinutes, DEFAULT_CONFIG.ttsIdleMinutes, 1, 1440),
+    ttsTimeoutMs: pickNumber(tts.timeoutMs, DEFAULT_CONFIG.ttsTimeoutMs, 5_000, 300_000),
   };
 
   if (CONFIG.ackMaxDelayMs < CONFIG.ackMinDelayMs) {
@@ -512,6 +531,10 @@ function buildHelpText({ isSelf = false } = {}) {
     '',
     '✍️ *Sticker de texto*',
     `▸ *${p}brat tu texto* — letras negras sobre fondo blanco`,
+    '',
+    '🗣️ *Sticker de texto con voz* 🧪 _experimental, puede fallar_',
+    `▸ *${p}brat-voz tu texto* — lo lee una voz de hombre`,
+    `▸ *${p}brat-mujer* · *${p}brat-es* (España) · *${p}brat-robot*`,
     '',
     '📥 *Desde un enlace*',
     `▸ *${p}tktk enlace* — un TikTok convertido en sticker con sonido`,
@@ -3196,10 +3219,11 @@ function buildAckText(commandName, commandSpec, kind, sources, queuePos) {
   }
 
   if (kind === 'brat') {
+    const what = commandSpec ? `sticker con ${commandSpec.label}` : 'sticker de texto';
     if (queuePos > 1) {
-      return `Recibido (${commandName}). En cola (#${queuePos}), en un momento te envío tu sticker de texto...`;
+      return `Recibido (${commandName}). En cola (#${queuePos}), en un momento te envío tu ${what}...`;
     }
-    return `Recibido (${commandName}). Creando tu sticker de texto...`;
+    return `Recibido (${commandName}). Creando tu ${what}...`;
   }
 
   if (kind === 'border') {
@@ -3316,6 +3340,7 @@ function scheduleReaction(msg, emoji) {
 function isKnownCommand(cmd) {
   if (!cmd) return false;
   if (['/id', '/gid', ...HELP_COMMANDS, '/brat', '/dl', '/descargar', '/borderon', '/borderoff'].includes(cmd)) return true;
+  if (BRAT_VOICE_COMMANDS[cmd]) return true;
   if (/^\/tktk[1-7]?$/.test(cmd) || /^\/loop[1-7]?$/.test(cmd)) return true;
   return Boolean(
     COMMANDS[cmd]
@@ -4570,6 +4595,170 @@ async function buildBratSticker(rawText) {
   return { buffer: webp, width: BRAT_SIZE, height: BRAT_SIZE, fontPx: px, lines: lines.length };
 }
 
+// ---------- Voz con Piper para /brat-voz y compañía (EXPERIMENTAL) ----------
+// Un proceso de Python (tts/piper_worker.py) se abre al primer pedido, deja las voces cargadas
+// y se cierra tras CONFIG.ttsIdleMinutes sin pedidos. Instalación: tts/LEEME.md.
+const TTS_DIR = path.resolve('./tts');
+const PIPER_WORKER_SCRIPT = path.join(TTS_DIR, 'piper_worker.py');
+
+const BRAT_VOICE_COMMANDS = {
+  '/brat-voz': { voice: 'hombre', label: 'voz de hombre' },
+  '/brat-hombre': { voice: 'hombre', label: 'voz de hombre' },
+  '/brat-mujer': { voice: 'mujer', label: 'voz de mujer' },
+  '/brat-es': { voice: 'espana', label: 'voz de España' },
+  '/brat-robot': { voice: 'hombre', effect: 'robot', label: 'voz robot' },
+};
+
+// Efecto "robot" clásico: conserva la intensidad de cada frecuencia y borra la fase
+const ROBOT_VOICE_FILTER = "afftfilt=real='hypot(re,im)*sin(0)':imag='hypot(re,im)*cos(0)':win_size=512:overlap=0.75,volume=1.5";
+
+let piperProc = null;
+let piperStdoutBuf = '';
+let piperStderrTail = '';
+let piperNextId = 1;
+let piperIdleTimer = null;
+const piperPending = new Map();
+
+function resolveTtsPython() {
+  if (CONFIG.ttsPython) return path.resolve(CONFIG.ttsPython);
+  return process.platform === 'win32'
+    ? path.join(TTS_DIR, 'venv', 'Scripts', 'python.exe')
+    : path.join(TTS_DIR, 'venv', 'bin', 'python');
+}
+
+function failPiperPending(err) {
+  for (const [id, pending] of piperPending) {
+    clearTimeout(pending.timer);
+    pending.reject(err);
+    piperPending.delete(id);
+  }
+}
+
+function startPiperWorker() {
+  const python = resolveTtsPython();
+  if (!existsSync(python) || !existsSync(PIPER_WORKER_SCRIPT)) throw new Error('TTS_NOT_INSTALLED');
+
+  const proc = spawn(python, [PIPER_WORKER_SCRIPT], {
+    stdio: ['pipe', 'pipe', 'pipe'],
+    env: { ...process.env, PYTHONUTF8: '1', PYTHONIOENCODING: 'utf-8' },
+    windowsHide: true,
+  });
+  try {
+    os.setPriority(proc.pid, os.constants.priority.PRIORITY_BELOW_NORMAL);
+  } catch {}
+  piperStdoutBuf = '';
+  piperStderrTail = '';
+  proc.stdout.setEncoding('utf8');
+  proc.stdout.on('data', (chunk) => {
+    piperStdoutBuf += chunk;
+    let nl;
+    while ((nl = piperStdoutBuf.indexOf('\n')) >= 0) {
+      const line = piperStdoutBuf.slice(0, nl).trim();
+      piperStdoutBuf = piperStdoutBuf.slice(nl + 1);
+      if (!line) continue;
+      let reply;
+      try {
+        reply = JSON.parse(line);
+      } catch {
+        continue;
+      }
+      const pending = piperPending.get(reply.id);
+      if (!pending) continue;
+      piperPending.delete(reply.id);
+      clearTimeout(pending.timer);
+      if (reply.ok) pending.resolve();
+      else pending.reject(new Error(`TTS_FAILED: ${reply.error || 'sin detalle'}`));
+    }
+  });
+  proc.stderr.setEncoding('utf8');
+  proc.stderr.on('data', (chunk) => {
+    piperStderrTail = (piperStderrTail + chunk).slice(-2000);
+  });
+  const onEnd = (reason) => {
+    if (piperProc === proc) piperProc = null;
+    if (piperPending.size) {
+      const detail = piperStderrTail.trim().split('\n').slice(-3).join(' | ');
+      logLine('ERR', `[VOZ] El proceso de voz terminó (${reason})${detail ? `: ${detail}` : ''}`);
+      failPiperPending(new Error('TTS_WORKER_EXIT'));
+    }
+  };
+  proc.on('exit', (code) => onEnd(`código ${code}`));
+  proc.on('error', (err) => onEnd(err?.message || String(err)));
+  piperProc = proc;
+  logLine('INFO', '[VOZ] Proceso de voz iniciado (Piper)');
+}
+
+function stopPiperWorker() {
+  if (piperIdleTimer) {
+    clearTimeout(piperIdleTimer);
+    piperIdleTimer = null;
+  }
+  const proc = piperProc;
+  piperProc = null;
+  if (!proc) return;
+  try {
+    proc.stdin.end(); // el proceso termina solo al ver el fin de la entrada
+  } catch {}
+  setTimeout(() => {
+    try {
+      proc.kill();
+    } catch {}
+  }, 5_000).unref();
+}
+
+function schedulePiperIdleStop() {
+  if (piperIdleTimer) clearTimeout(piperIdleTimer);
+  piperIdleTimer = setTimeout(() => {
+    piperIdleTimer = null;
+    if (piperPending.size === 0 && piperProc) {
+      logLine('INFO', '[VOZ] Proceso de voz cerrado por inactividad');
+      stopPiperWorker();
+    }
+  }, CONFIG.ttsIdleMinutes * 60_000);
+  piperIdleTimer.unref();
+}
+
+async function synthesizeSpeech(text, voiceKey, outWavPath) {
+  const modelName = CONFIG.ttsVoices[voiceKey];
+  const modelPath = path.resolve(CONFIG.ttsVoicesDir, `${modelName}.onnx`);
+  if (!existsSync(modelPath) || !existsSync(`${modelPath}.json`)) throw new Error('TTS_VOICE_MISSING');
+  if (!piperProc) startPiperWorker();
+  if (piperIdleTimer) clearTimeout(piperIdleTimer);
+
+  const id = piperNextId++;
+  const proc = piperProc;
+  try {
+    await new Promise((resolve, reject) => {
+      const timer = setTimeout(() => {
+        piperPending.delete(id);
+        reject(new Error('TTS_TIMEOUT'));
+        // Un proceso trabado no se reutiliza: el próximo pedido abre uno nuevo
+        if (piperProc === proc) stopPiperWorker();
+      }, CONFIG.ttsTimeoutMs);
+      piperPending.set(id, { resolve, reject, timer });
+      proc.stdin.write(`${JSON.stringify({ id, text, model: modelPath, out: outWavPath })}\n`);
+    });
+  } finally {
+    schedulePiperIdleStop();
+  }
+}
+
+// Lo que se lee en voz alta: sin emojis y con los saltos de línea como pausas
+function bratSpokenText(text) {
+  return text
+    .replace(BRAT_EMOJI_RE, ' ')
+    .replace(/\s*\n\s*/g, ', ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, CONFIG.ttsMaxChars);
+}
+
+process.on('exit', () => {
+  try {
+    piperProc?.kill();
+  } catch {}
+});
+
 // ---------- Recorte de stickers (/r1–/r5) y quitar bordes (/borde) con sharp ----------
 const STICKER_BOX_SAMPLE_FRAMES = 30;
 const STICKER_ALPHA_EMPTY = 15;
@@ -4967,6 +5156,110 @@ async function handleBratJob(msg, commandName, bratText, ackPromise = null) {
   }
 }
 
+// /brat-voz texto (y /brat-mujer, /brat-es, /brat-robot): el sticker de /brat con el texto leído en voz alta
+async function handleBratVoiceJob(msg, commandName, bratText, voiceSpec, ackPromise = null) {
+  const startedAt = Date.now();
+  await refreshExternalConfig();
+  const sock = await waitForActiveSock();
+  if (!sock) {
+    logLine('WARN', `[DESCARTADO] Sin conexión activa para ${commandName}`);
+    return;
+  }
+
+  const jid = msg.key.remoteJid;
+  if (!ackPromise) {
+    await markMessageReadIfPrivate(sock, msg);
+  }
+
+  const replyText = async (text) => {
+    await sendQueue.enqueue(async () => {
+      const sent = await (activeSock || sock).sendMessage(jid, { text }, { quoted: msg }).catch(() => null);
+      trackSentMessageId(sent?.key?.id);
+    });
+  };
+
+  if (!CONFIG.ttsEnabled) {
+    await replyText('Los stickers con voz están desactivados en este bot.');
+    return;
+  }
+  const spoken = bratText ? bratSpokenText(bratText) : '';
+  if (!bratText || !spoken) {
+    await sendQueue.enqueue(() => sendHumanTextReply(
+      sock,
+      jid,
+      msg,
+      bratText
+        ? 'Ese texto no tiene palabras para leer en voz alta (solo emojis). Agrega algo de texto.'
+        : `Escribe el texto después del comando, por ejemplo:\n*${commandName} hola a todos*\n\nTambién puedes responder a un mensaje con *${commandName}* para usar su texto.`
+    ));
+    return;
+  }
+
+  const delayPromise = sleep(randomBetween(
+    CONFIG.minReplyDelayMs,
+    CONFIG.minReplyDelayMs + CONFIG.extraRandomDelayMs
+  ));
+  const jobDir = path.join(CONFIG.tempRoot, crypto.randomUUID());
+  activeJobsByChat.set(jid, (activeJobsByChat.get(jid) || 0) + 1);
+
+  try {
+    await fs.mkdir(jobDir, { recursive: true });
+    const speechPath = path.join(jobDir, 'voz.wav');
+    const robotPath = path.join(jobDir, 'voz_robot.wav');
+    const wavPath = path.join(jobDir, 'clean.wav');
+    const audioPath = path.join(jobDir, 'audio.ogg');
+
+    const [image] = await Promise.all([
+      buildBratSticker(bratText),
+      synthesizeSpeech(spoken, voiceSpec.voice, speechPath),
+    ]);
+    let audioInput = speechPath;
+    if (voiceSpec.effect === 'robot') {
+      await runFfmpeg(['-y', '-i', speechPath, '-af', ROBOT_VOICE_FILTER, robotPath]);
+      audioInput = robotPath;
+    }
+    const audio = await convertAudioToAdaptiveOggOpus(audioInput, wavPath, audioPath);
+    const tagged = await addStickerExif(image.buffer, CONFIG.packName, CONFIG.authorName, computeSoundSha256(audio.buffer));
+
+    await waitAfterAck(ackPromise, delayPromise);
+    const sendSock = (await waitForActiveSock()) || sock;
+    await sendQueue.enqueue(() => sendAudioSticker(sendSock, jid, msg, {
+      webpBuffer: tagged,
+      audioBuffer: audio.buffer,
+      durationSeconds: audio.duration,
+      isAnimated: false,
+      width: image.width,
+      height: image.height,
+    }));
+
+    logLine(
+      'INFO',
+      `[OK] [${jobTag(msg)}] ${commandName} (${voiceSpec.label}) -> ${jid} | ${[...spoken].length} caracteres leídos · ${audio.duration.toFixed(1)} s · letra ${image.fontPx}px | ${(tagged.length / 1024).toFixed(0)} KB + audio ${(audio.buffer.length / 1024).toFixed(0)} KB | ${formatJobTiming(msg, startedAt)}`
+    );
+  } catch (err) {
+    const message = err?.message || String(err);
+    let userMsg = 'No pude crear el sticker con voz. Intenta de nuevo en un rato.';
+    if (message === 'BRAT_TOO_LONG') {
+      userMsg = 'Ese texto es demasiado largo para que se lea en un sticker. Prueba con menos palabras.';
+    } else if (message === 'TTS_NOT_INSTALLED' || message === 'TTS_VOICE_MISSING') {
+      userMsg = `La voz no está instalada en este bot. Mientras tanto puedes usar *${commandName.split('-')[0]}* sin voz.`;
+    }
+    logLine('ERR', `[BRAT VOZ ERROR] [${jobTag(msg)}] ${commandName}:`, message);
+    await waitAfterAck(ackPromise, delayPromise);
+    await replyText(userMsg);
+  } finally {
+    await fs.rm(jobDir, { recursive: true, force: true }).catch(() => {});
+    const current = activeJobsByChat.get(jid) || 1;
+    const next = current - 1;
+    if (next <= 0) {
+      activeJobsByChat.delete(jid);
+      await (activeSock || sock).sendPresenceUpdate('paused', jid).catch(() => {});
+    } else {
+      activeJobsByChat.set(jid, next);
+    }
+  }
+}
+
 let activeSock = null;
 let isSocketOpen = false;
 let isStarting = false;
@@ -5192,7 +5485,7 @@ async function startBot() {
         clearPairingCodeFile();
         logLine(
           'INFO',
-          `[CONECTADO] Bot activo (${CONFIG.botNumber}) | Privado: ${CONFIG.privateOnlyOwnerAndSelf ? 'solo dueño+propio' : 'todos'} | Grupos: ${CONFIG.respondInGroupsOnlySelf ? `por permiso (|permiso-on) · ${dynamicAllowedGroups.size + CONFIG.allowedGroupJids.length} habilitado(s) · ACK ${CONFIG.groupAckMode} · cooldown ${Math.round(CONFIG.groupUserCooldownMs / 1000)}s` : 'desactivado'} | Tope/min: ${CONFIG.maxStickersPerMinutePerUser || '∞'} por usuario · ${CONFIG.maxStickersPerMinuteGlobal || '∞'} total | Prefijos: ${CONFIG.commandPrefixes.join(' ')} | Comandos: /s1..7, /largo[1..7], /medio[1..7], /nitido[1..7], /loop[1..7], /fijo[1..7], /tktk, /dl, /descargar, /r1..5, /brat, /borde, /borderon, /borderoff, -border, -border2, /id, /menu (/help, .menu)`
+          `[CONECTADO] Bot activo (${CONFIG.botNumber}) | Privado: ${CONFIG.privateOnlyOwnerAndSelf ? 'solo dueño+propio' : 'todos'} | Grupos: ${CONFIG.respondInGroupsOnlySelf ? `por permiso (|permiso-on) · ${dynamicAllowedGroups.size + CONFIG.allowedGroupJids.length} habilitado(s) · ACK ${CONFIG.groupAckMode} · cooldown ${Math.round(CONFIG.groupUserCooldownMs / 1000)}s` : 'desactivado'} | Tope/min: ${CONFIG.maxStickersPerMinutePerUser || '∞'} por usuario · ${CONFIG.maxStickersPerMinuteGlobal || '∞'} total | Prefijos: ${CONFIG.commandPrefixes.join(' ')} | Comandos: /s1..7, /largo[1..7], /medio[1..7], /nitido[1..7], /loop[1..7], /fijo[1..7], /tktk, /dl, /descargar, /r1..5, /brat, /brat-voz (experimental), /borde, /borderon, /borderoff, -border, -border2, /id, /menu (/help, .menu)`
         );
       }
 
@@ -5395,7 +5688,8 @@ async function startBot() {
           continue;
         }
 
-        if (firstToken === '/brat') {
+        const bratVoiceSpec = BRAT_VOICE_COMMANDS[firstToken];
+        if (firstToken === '/brat' || bratVoiceSpec) {
           // El texto va después del comando (se respetan los saltos de línea);
           // si no hay, se usa el texto del mensaje al que responde
           let bratText = text.trim().replace(/^\S+\s*/, '');
@@ -5405,13 +5699,15 @@ async function startBot() {
           }
           const queuePosBrat = processingQueue.activeCount + processingQueue.pendingCount + 1;
           const ackPromise = bratText
-            ? scheduleAckReply(msg, buildAckText(displayFirstToken, null, 'brat', null, queuePosBrat))
+            ? scheduleAckReply(msg, buildAckText(displayFirstToken, bratVoiceSpec, 'brat', null, queuePosBrat))
             : null;
           logLine(
             'INFO',
-            `[COLA] [${jobTag(msg)}] ${displayFirstToken} (${[...bratText].length} caracteres) de ${jid}${msg.key.fromMe ? ' (propio)' : ''} (posición: ${queuePosBrat})`
+            `[COLA] [${jobTag(msg)}] ${displayFirstToken} (${[...bratText].length} caracteres${bratVoiceSpec ? ` · ${bratVoiceSpec.label}` : ''}) de ${jid}${msg.key.fromMe ? ' (propio)' : ''} (posición: ${queuePosBrat})`
           );
-          processingQueue.enqueue(() => handleBratJob(msg, displayFirstToken, bratText, ackPromise));
+          processingQueue.enqueue(() => (bratVoiceSpec
+            ? handleBratVoiceJob(msg, displayFirstToken, bratText, bratVoiceSpec, ackPromise)
+            : handleBratJob(msg, displayFirstToken, bratText, ackPromise)));
           continue;
         }
 

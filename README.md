@@ -14,6 +14,7 @@ Bot de WhatsApp que convierte videos en **stickers con audio**, recorta stickers
 | **FFmpeg** (incluye ffprobe) | Convierte videos y audios | Cualquiera reciente |
 | **yt-dlp** | Descarga videos de TikTok, YouTube, X, etc. | La más reciente |
 | **Git** | Descarga este proyecto | Cualquiera |
+| **Python** (opcional) | Solo para los stickers con voz, que son experimentales ([tts/LEEME.md](tts/LEEME.md)) | 3.10 o superior |
 
 ### Windows
 
@@ -198,6 +199,21 @@ Se escriben pegadas al comando con un guion y se pueden combinar en cualquier or
 - Máximo 300 caracteres. Las palabras larguísimas se parten.
 - Usa Arial Narrow si está instalada (Windows la trae). En Linux conviene instalar `fonts-noto-color-emoji` para los emojis a color. Las banderas (🇨🇴) no salen a color en Windows, porque su fuente de emojis no las tiene.
 
+### Sticker de texto con voz 🧪 (experimental)
+
+> **Función experimental:** puede fallar, tardar más o pronunciar mal algunas palabras. Necesita instalar Piper aparte: sigue [tts/LEEME.md](tts/LEEME.md). Sin Piper, estos comandos solo avisan que la voz no está disponible.
+
+El mismo sticker de `/brat`, pero **con sonido**: una voz lee el texto (los emojis no se leen). La voz se genera en tu PC, sin servicios de internet.
+
+| Comando | Voz | Ejemplo |
+|---|---|---|
+| `/brat-voz texto` (o `/brat-hombre`) | Hombre, español de México | `/brat-voz hola a todos` |
+| `/brat-mujer texto` | Mujer, español de México | `/brat-mujer buenos días` |
+| `/brat-es texto` | Hombre, español de España | `/brat-es vale, nos vemos` |
+| `/brat-robot texto` | Voz robótica (efecto sobre la voz de hombre) | `/brat-robot soy un robot` |
+
+Igual que `/brat`, puedes responder a un mensaje con solo el comando para usar su texto. Se leen como máximo 300 caracteres.
+
 ### TikTok y descargas
 
 | Comando | Qué hace | Ejemplo |
@@ -295,6 +311,7 @@ Todo lo que no es privado se ajusta en `bot.config.js`. Puedes editarlo **con el
 | `delays` | Pausas "humanas" antes de responder |
 | `limits` | Tamaño máximo de stickers y audios (WhatsApp rechaza stickers de más de 1 MB) |
 | `downloader` | Calidad y tamaño máximo de `/dl` |
+| `tts` | Voz de los stickers con voz (experimental): activar o desactivar, qué modelo usa cada voz, límite de caracteres |
 | `performance` | Cuántos videos procesa a la vez (2 recomendado para CPUs de 4 núcleos) |
 | `profiles` | Calidad/FPS de los stickers según la duración del video |
 
@@ -322,6 +339,8 @@ Si Instagram o YouTube piden iniciar sesión para algún video, exporta las cook
 | `black_bars_chats.json` | **No** | Chats con `/borderoff` |
 | `static_covers/` | **No** | Portadas guardadas con `/fijo` |
 | `tmp_jobs/` | **No** | Archivos temporales de cada pedido |
+| `tts/piper_worker.py`, `tts/LEEME.md` | Sí | Proceso de voz e instrucciones (experimental) |
+| `tts/venv/`, `tts/voces/` | **No** | Piper y los modelos de voz; cada persona los instala |
 | `bot.log` | **No** | Registro de actividad (últimas 24 h) |
 | `baileys-debug.log` | **No** | Detalle interno de la conexión, para diagnosticar (máximo 2 archivos de 20 MB) |
 
