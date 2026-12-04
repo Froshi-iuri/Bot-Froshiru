@@ -3,6 +3,8 @@
 Bot de WhatsApp que convierte videos en **stickers con audio**, recorta stickers, quita bordes blancos y franjas negras, y descarga videos de redes sociales.
 
 > ⚠️ Usa una cuenta de WhatsApp **secundaria** para el bot (por ejemplo, una SIM prepago solo para él), no tu número personal. Los bots no son oficiales y WhatsApp puede suspender la cuenta si detecta spam. El bot trae frenos anti-spam, pero el riesgo nunca es cero: si hay un ban, así no pierdes tu cuenta principal.
+>
+> Es un proyecto personal para pruebas, sin relación con WhatsApp ni Meta. Antes de usarlo o compartirlo, lee el [aviso legal](AVISO-LEGAL.md).
 
 ---
 
@@ -182,7 +184,7 @@ Se escriben pegadas al comando con un guion y se pueden combinar en cualquier or
 | Opción | Qué hace | Ejemplo |
 |---|---|---|
 | `-border` | Quita las franjas negras de arriba/abajo o de los lados | `/s1-border`, `/loop2-border 10` |
-| `-border2` | Modo agresivo: las quita aunque tengan encima la marca de agua de TikTok o texto | `/largo-border2` |
+| `-border2` | Modo agresivo: quita las franjas aunque tengan algo de texto encima | `/largo-border2` |
 | `-tk0` | Deja la pantalla final de TikTok (por defecto el bot la corta sola) | `/s1-tk0` |
 
 `-border`, `-border2` y `-tk0` funcionan con `/s`, `/largo`, `/medio`, `/nitido`, `/fijo` y `/loop`.
@@ -368,6 +370,8 @@ Los archivos que no se suben los crea el bot solo al usarse. Si compartes la car
 
 ---
 
-## Licencia
+## Licencia y aviso legal
 
-Proyecto bajo licencia [MIT](LICENSE): puedes usarlo, modificarlo y compartirlo libremente, manteniendo el aviso de copyright.
+El código de este repositorio está bajo licencia [MIT](LICENSE): puedes usarlo, modificarlo y compartirlo libremente, manteniendo el aviso de copyright. Se ofrece sin garantía.
+
+Las librerías y los programas que usa tienen sus propias licencias. Algunas son GPL-3.0 o LGPL-3.0, lo que importa si compartes el bot junto con `node_modules/` o `tts/venv/`. El detalle está en el [aviso legal](AVISO-LEGAL.md), junto con las responsabilidades de uso: términos de WhatsApp, contenido de terceros, privacidad y voces.
