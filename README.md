@@ -194,8 +194,10 @@ Se escriben pegadas al comando con un guion y se pueden combinar en cualquier or
 | Comando | Qué hace | Ejemplo |
 |---|---|---|
 | `/brat texto` | Sticker con el texto en letras negras sobre fondo blanco | `/brat cho perra` |
+| `/bratvid texto` (o `/bratv`) | El mismo sticker, pero animado: las palabras aparecen una por una y al final se queda quieto 2 s. Una sola palabra aparece letra por letra | `/bratvid no puede ser` |
 
 - La letra se hace lo más grande posible y las líneas se justifican (se reparten de borde a borde), menos la última.
+- `/bratvid` se arma en tu PC en menos de un segundo y pesa menos de 500 KB (el máximo que pide WhatsApp para stickers animados). Con más de 30 palabras, aparecen de a dos o tres.
 - Los saltos de línea que escribas se respetan. Los emojis salen a color.
 - Responde a un mensaje con solo `/brat` para usar el texto de ese mensaje.
 - Máximo 300 caracteres. Las palabras larguísimas se parten.
@@ -245,7 +247,8 @@ En los dos casos puedes **responder** a un mensaje que tenga el enlace escribien
 
 | Comando | Qué hace |
 |---|---|
-| `/menu`, `.menu`, `/help` o `/ayuda` | Menú con todos los comandos |
+| `/menu`, `.menu`, `/help` o `/ayuda` | Menú con todos los comandos. Saluda por el nombre y muestra cuánto lleva encendido el bot y cuántos pedidos hay en cola |
+| `/menu sonido`, `/menu texto`, `/menu enlaces` o `/menu editar` | Solo esa parte del menú |
 | `/id` | Muestra el ID del chat o grupo. Escrito por privado desde tu número, muestra tu propio ID (útil para `OWNER_LIDS`) |
 
 ### Comandos del dueño

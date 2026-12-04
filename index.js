@@ -530,51 +530,131 @@ const BORDER_COMMANDS = {
   '/sinborde': { label: 'sin bordes' },
 };
 
-function buildHelpText({ isSelf = false } = {}) {
+// Partes del menú; "/menu texto" (o cualquiera de sus otros nombres) muestra solo esa parte
+const MENU_SECTIONS = [
+  {
+    key: 'sonido',
+    aliases: ['sonido', 'stickers', 'sticker', 'audio', 'video', 'videos'],
+    lines: (p) => [
+      '🔊 *Stickers con sonido*',
+      'Envía un video con el comando en la descripción, o *responde* a un video con el comando.',
+      `▸ *${p}s1* — sticker del video con su audio`,
+      `▸ *${p}largo* — para videos largos`,
+      `▸ *${p}nitido* — video largo, pero más nítido`,
+      `▸ *${p}medio* — punto medio entre los dos`,
+      `▸ *${p}loop 10* — repite 10 s del video con el audio completo`,
+      `▸ *${p}fijo* — imagen quieta con la canción completa`,
+      '',
+      '📐 *Encuadre:* agrega un número al comando',
+      '1 centro · 2 completo · 3 y 4 arriba · 5 y 6 abajo · 7 vertical',
+      `_Ejemplo: ${p}s2 usa el video completo, sin recortar_`,
+    ],
+  },
+  {
+    key: 'texto',
+    aliases: ['texto', 'textos', 'brat', 'voz', 'voces'],
+    lines: (p) => [
+      '✍️ *Sticker de texto*',
+      `▸ *${p}brat tu texto* — letras negras sobre fondo blanco`,
+      `▸ *${p}bratvid tu texto* — igual, pero las palabras aparecen una por una`,
+      '',
+      '🗣️ *Sticker de texto con voz* 🧪 _experimental, puede fallar_',
+      `▸ *${p}brat-voz tu texto* — lo lee una voz de hombre`,
+      `▸ *${p}brat-mujer* · *${p}brat-es* (España) · *${p}brat-robot*`,
+      `▸ *${p}brat-dora* · *${p}brat-alex* · *${p}brat-santa* — más naturales, tardan más`,
+    ],
+  },
+  {
+    key: 'enlaces',
+    aliases: ['enlaces', 'enlace', 'links', 'link', 'descargas', 'descargar', 'dl', 'tiktok'],
+    lines: (p) => [
+      '📥 *Desde un enlace*',
+      `▸ *${p}tktk enlace* — un TikTok convertido en sticker con sonido`,
+      `▸ *${p}dl enlace* — descarga el video (TikTok, YouTube, IG, X, FB…)`,
+    ],
+  },
+  {
+    key: 'editar',
+    aliases: ['editar', 'recortar', 'recorte', 'extras', 'borde', 'bordes'],
+    lines: (p) => [
+      '✂️ *Editar*',
+      `▸ *${p}r1* a *${p}r5* — recorta en cuadrado una imagen, video o sticker`,
+      `▸ *${p}borde* — quita los bordes blancos de un sticker`,
+      '',
+      '🧩 *Extras* (se pegan al final del comando)',
+      `▸ *-border* — quita franjas negras _(ej: ${p}s1-border)_`,
+      '▸ *-border2* — las quita aunque tengan texto encima',
+      '▸ *-tk0* — deja la pantalla final de TikTok',
+    ],
+  },
+];
+
+function findMenuSection(arg) {
+  const wanted = String(arg || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+  if (!wanted) return null;
+  return MENU_SECTIONS.find((section) => section.aliases.includes(wanted)) || null;
+}
+
+function formatUptime(totalSeconds) {
+  const s = Math.max(0, Math.floor(totalSeconds));
+  const days = Math.floor(s / 86_400);
+  const hours = Math.floor((s % 86_400) / 3_600);
+  const minutes = Math.floor((s % 3_600) / 60);
+  if (days) return `${days} ${days === 1 ? 'día' : 'días'} ${hours} h`;
+  if (hours) return `${hours} h ${minutes} min`;
+  if (minutes) return `${minutes} min`;
+  return `${s} s`;
+}
+
+// "¡buenas tardes!" según la hora del PC donde corre el bot (va después de "Hola, ")
+function timeOfDayGreeting(date = new Date()) {
+  const hour = date.getHours();
+  if (hour >= 5 && hour < 12) return '¡buenos días!';
+  if (hour >= 12 && hour < 19) return '¡buenas tardes!';
+  return '¡buenas noches!';
+}
+
+// El nombre de WhatsApp de quien pide el menú, sin símbolos que cambien el formato del mensaje
+function menuDisplayName(pushName) {
+  const clean = String(pushName || '').replace(/[*_~`]/g, '').replace(/\s+/g, ' ').trim();
+  return [...clean].slice(0, 25).join('');
+}
+
+function buildHelpText({ isSelf = false, pushName = '', section = null } = {}) {
   const prefixes = CONFIG.commandPrefixes?.length ? CONFIG.commandPrefixes : DEFAULT_CONFIG.commandPrefixes;
   const p = prefixes[0] || '/';
   const otherPrefixes = prefixes.filter((x) => x !== p);
+  const name = menuDisplayName(pushName);
+  const greeting = `${name ? `Hola *${name}*, ` : 'Hola, '}${timeOfDayGreeting()} 👋`;
+
+  if (section) {
+    return [
+      greeting,
+      '',
+      ...section.lines(p),
+      '',
+      `_Escribe *${p}menu* para ver todos los comandos._`,
+    ].join('\n');
+  }
+
+  const pending = processingQueue.activeCount + processingQueue.pendingCount
+    + downloadQueue.activeCount + downloadQueue.pendingCount;
   const lines = [
     '✨ *MENÚ DE STICKERS* ✨',
     '',
-    '📌 *Cómo se usa*',
-    'Envía un video con el comando en la descripción, o *responde* a un video con el comando.',
+    greeting,
+    'Aquí tienes mis comandos.',
     '',
-    '🔊 *Stickers con sonido*',
-    `▸ *${p}s1* — sticker del video con su audio`,
-    `▸ *${p}largo* — para videos largos`,
-    `▸ *${p}nitido* — video largo, pero más nítido`,
-    `▸ *${p}medio* — punto medio entre los dos`,
-    `▸ *${p}loop 10* — repite 10 s del video con el audio completo`,
-    `▸ *${p}fijo* — imagen quieta con la canción completa`,
+    `⏱️ *Activo* › ${formatUptime(process.uptime())}`,
+    `📋 *En cola* › ${pending ? `${pending} ${pending === 1 ? 'pedido' : 'pedidos'}` : 'vacía'}`,
     '',
-    '📐 *Encuadre:* agrega un número al comando',
-    '1 centro · 2 completo · 3 y 4 arriba · 5 y 6 abajo · 7 vertical',
-    `_Ejemplo: ${p}s2 usa el video completo, sin recortar_`,
-    '',
-    '✍️ *Sticker de texto*',
-    `▸ *${p}brat tu texto* — letras negras sobre fondo blanco`,
-    '',
-    '🗣️ *Sticker de texto con voz* 🧪 _experimental, puede fallar_',
-    `▸ *${p}brat-voz tu texto* — lo lee una voz de hombre`,
-    `▸ *${p}brat-mujer* · *${p}brat-es* (España) · *${p}brat-robot*`,
-    `▸ *${p}brat-dora* · *${p}brat-alex* · *${p}brat-santa* — más naturales, tardan más`,
-    '',
-    '📥 *Desde un enlace*',
-    `▸ *${p}tktk enlace* — un TikTok convertido en sticker con sonido`,
-    `▸ *${p}dl enlace* — descarga el video (TikTok, YouTube, IG, X, FB…)`,
-    '',
-    '✂️ *Editar*',
-    `▸ *${p}r1* a *${p}r5* — recorta en cuadrado una imagen, video o sticker`,
-    `▸ *${p}borde* — quita los bordes blancos de un sticker`,
-    '',
-    '🧩 *Extras* (se pegan al final del comando)',
-    `▸ *-border* — quita franjas negras _(ej: ${p}s1-border)_`,
-    '▸ *-border2* — las quita aunque tengan texto encima',
-    '▸ *-tk0* — deja la pantalla final de TikTok',
-    '',
-    '💡 *Para que tus stickers no pierdan el sonido:* tócalo para que suene y guárdalo en favoritos ⭐',
   ];
+  for (const sec of MENU_SECTIONS) lines.push(...sec.lines(p), '');
+  lines.push(
+    `📂 *Ver solo una parte:* ${MENU_SECTIONS.map((sec) => `*${p}menu ${sec.key}*`).join(' · ')}`,
+    '',
+    '💡 *Para que tus stickers no pierdan el sonido:* tócalo para que suene y guárdalo en favoritos ⭐'
+  );
   if (otherPrefixes.length) {
     lines.push('', `_También sirven ${otherPrefixes.join(' ')} en vez de ${p} · ${p}id muestra el ID del chat_`);
   }
@@ -3444,7 +3524,7 @@ function scheduleReaction(msg, emoji) {
 function isKnownCommand(cmd) {
   if (!cmd) return false;
   if (['/id', '/gid', ...HELP_COMMANDS, '/brat', '/dl', '/descargar', '/borderon', '/borderoff'].includes(cmd)) return true;
-  if (BRAT_VOICE_COMMANDS[cmd]) return true;
+  if (BRAT_VOICE_COMMANDS[cmd] || BRAT_ANIM_COMMANDS.has(cmd)) return true;
   if (/^\/tktk[1-7]?$/.test(cmd) || /^\/loop[1-7]?$/.test(cmd)) return true;
   return Boolean(
     COMMANDS[cmd]
@@ -4606,11 +4686,12 @@ function bratMarkup(text) {
 }
 
 // Pango trabaja en puntos: con "Fuente 10" el tamaño en píxeles es 10 * dpi / 72
-async function renderBratText(markup, px) {
+// raw: true devuelve los píxeles RGBA sin comprimir (más rápido si se van a seguir editando)
+async function renderBratText(markup, px, { raw = false } = {}) {
   const emoji = getBratEmojiFont();
   bratEmojiFontUsed = true;
   const sharp = await getSharp();
-  return sharp({
+  const image = sharp({
     text: {
       text: markup,
       font: `${BRAT_TEXT_FONT} 10`,
@@ -4618,7 +4699,29 @@ async function renderBratText(markup, px) {
       dpi: Math.max(1, Math.round((px * 72) / 10)),
       rgba: true,
     },
-  }).png().toBuffer({ resolveWithObject: true });
+  });
+  return (raw ? image.raw() : image.png()).toBuffer({ resolveWithObject: true });
+}
+
+// Para /bratvid: el texto que todavía no aparece se dibuja casi transparente (fgalpha="1"),
+// así ocupa su lugar y lo que ya se ve no se mueve. Los emojis a color no respetan fgalpha:
+// se cambian por un espacio de la misma fuente, para que la línea conserve su altura.
+function bratHiddenMarkup(text) {
+  if (!text) return '';
+  const escaped = text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+  const emoji = getBratEmojiFont();
+  const inner = emoji ? escaped.replace(BRAT_EMOJI_RE, `<span font_family="${emoji.family}"> </span>`) : escaped;
+  return `<span fgalpha="1">${inner}</span>`;
+}
+
+const graphemeSegmenter = new Intl.Segmenter('es', { granularity: 'grapheme' });
+const splitGraphemes = (text) => Array.from(graphemeSegmenter.segment(text), (part) => part.segment);
+
+function bratRevealMarkup(text, visibleChars) {
+  if (visibleChars === Infinity) return bratMarkup(text);
+  if (visibleChars <= 0) return bratHiddenMarkup(text);
+  const chars = splitGraphemes(text);
+  return bratMarkup(chars.slice(0, visibleChars).join('')) + bratHiddenMarkup(chars.slice(visibleChars).join(''));
 }
 
 async function measureBratWidth(markup, px) {
@@ -4669,8 +4772,9 @@ function wrapBratTokens(tokens, spaceW, maxW, splitLong) {
   return lines;
 }
 
-function bratLineMarkup(lineTokens, spaceW, box, justify) {
-  const parts = lineTokens.map((tok) => bratMarkup(tok.text));
+// visibleOf(tok): cuántos caracteres del token se ven (Infinity = todos). Lo usa /bratvid.
+function bratLineMarkup(lineTokens, spaceW, box, justify, visibleOf = null) {
+  const parts = lineTokens.map((tok) => (visibleOf ? bratRevealMarkup(tok.text, visibleOf(tok)) : bratMarkup(tok.text)));
   if (!justify || lineTokens.length < 2) return parts.join(' ');
   const natural = lineTokens.reduce((sum, tok) => sum + tok.w, 0) + spaceW * (lineTokens.length - 1);
   const extraPx = Math.max(0, (box - natural) / (lineTokens.length - 1));
@@ -4678,9 +4782,10 @@ function bratLineMarkup(lineTokens, spaceW, box, justify) {
   return parts.join(`<span letter_spacing="${Math.floor(extraPx * 1024)}"> </span>`);
 }
 
-// Sticker estilo "brat": fondo blanco, texto negro, letra condensada lo más grande posible,
-// líneas justificadas (menos la última de cada párrafo y las de una sola palabra), arriba a la izquierda.
-async function buildBratSticker(rawText) {
+const bratWrapLineHeight = (markup) => `<span line_height="${BRAT_LINE_HEIGHT}">${markup}</span>`;
+
+// Elige el tamaño de letra más grande con el que el texto entra en el sticker, y reparte las líneas
+async function layoutBrat(rawText) {
   const text = rawText.replace(/\r/g, '').replace(/[ \t]+/g, ' ').replace(/ ?\n ?/g, '\n').replace(/\n{2,}/g, '\n').trim().slice(0, BRAT_MAX_CHARS);
   // Los saltos de línea que escribe la persona se respetan
   const words = text.split(/( |\n)/).filter((t) => t && t !== ' ');
@@ -4689,12 +4794,11 @@ async function buildBratSticker(rawText) {
   const box = BRAT_SIZE - BRAT_PADDING * 2;
   const onlyEmoji = !text.replace(BRAT_EMOJI_RE, '').replace(/\s/g, '');
   const maxPx = onlyEmoji ? BRAT_MAX_EMOJI_ONLY_PX : BRAT_MAX_FONT_PX;
-  const wrapLH = (m) => `<span line_height="${BRAT_LINE_HEIGHT}">${m}</span>`;
   const unique = [...new Set(words.filter((w) => w !== '\n'))];
   const refWidths = new Map(await Promise.all(unique.map(async (w) => [w, await measureBratWidth(bratMarkup(w), BRAT_REF_PX)])));
   const refSpace = (await measureBratWidth('a a', BRAT_REF_PX)) - (await measureBratWidth('aa', BRAT_REF_PX));
-  const one = await renderBratText(wrapLH('Ág'), BRAT_REF_PX);
-  const two = await renderBratText(wrapLH('Ág\nÁg'), BRAT_REF_PX);
+  const one = await renderBratText(bratWrapLineHeight('Ág'), BRAT_REF_PX);
+  const two = await renderBratText(bratWrapLineHeight('Ág\nÁg'), BRAT_REF_PX);
   const refLine = two.info.height - one.info.height; // avance de línea
   const refFirst = one.info.height;
 
@@ -4714,14 +4818,22 @@ async function buildBratSticker(rawText) {
     if (chosen) break;
   }
   if (!chosen) throw new Error('BRAT_TOO_LONG');
+  return { ...chosen, box };
+}
 
-  const { px, lines, space } = chosen;
-  // Sin justificar: la última línea de cada párrafo y las de una sola palabra
-  const markup = lines
-    .map((line) => bratLineMarkup(line.tokens, space, box, !line.paragraphEnd))
-    .join('\n');
+// Sin justificar: la última línea de cada párrafo y las de una sola palabra
+function bratLayoutMarkup({ lines, space, box }, visibleOf = null) {
+  return bratWrapLineHeight(lines
+    .map((line) => bratLineMarkup(line.tokens, space, box, !line.paragraphEnd, visibleOf))
+    .join('\n'));
+}
 
-  const rendered = await renderBratText(wrapLH(markup), px);
+// Sticker estilo "brat": fondo blanco, texto negro, letra condensada lo más grande posible,
+// líneas justificadas (menos la última de cada párrafo y las de una sola palabra), arriba a la izquierda.
+async function buildBratSticker(rawText) {
+  const layout = await layoutBrat(rawText);
+  const { px, lines, box } = layout;
+  const rendered = await renderBratText(bratLayoutMarkup(layout), px);
   const sharp = await getSharp();
   let input = rendered.data;
   if (rendered.info.width > box || rendered.info.height > box) {
@@ -4734,6 +4846,171 @@ async function buildBratSticker(rawText) {
     .webp({ quality: 90, effort: 4 })
     .toBuffer();
   return { buffer: webp, width: BRAT_SIZE, height: BRAT_SIZE, fontPx: px, lines: lines.length };
+}
+
+// ---------- /bratvid: el sticker de /brat animado, las palabras aparecen una por una ----------
+const BRAT_ANIM_COMMANDS = new Set(['/bratvid', '/bratv']);
+const BRAT_ANIM_MAX_STEPS = 30; // con más palabras, aparecen de a dos o tres
+const BRAT_ANIM_WORD_MS = 450;
+const BRAT_ANIM_LETTER_MS = 220; // una sola palabra: aparece letra por letra
+const BRAT_ANIM_MAX_REVEAL_MS = 8_000; // con muchas palabras, cada paso dura menos
+const BRAT_ANIM_MIN_STEP_MS = 200;
+const BRAT_ANIM_HOLD_MS = 2_000; // el texto completo se queda quieto antes de repetir
+const BRAT_ANIM_MAX_BYTES = 480 * 1024; // WhatsApp pide stickers animados de 500 KB como máximo
+const BRAT_ANIM_QUALITIES = [85, 70, 55, 40];
+
+// Un frame de /bratvid puede quedar corrido unos píxeles respecto del texto completo: sharp recorta
+// la imagen a la tinta y a los emojis que faltan no se les puede dar la misma tinta. Se busca el
+// desplazamiento con el que lo que ya se ve coincide con el texto completo.
+// Devuelve { dx, dy }: el píxel (x, y) del frame va en (x + dx, y + dy) del texto completo.
+function findBratFrameOffset(frame, full, maxShift) {
+  const fw = frame.info.width;
+  const fh = frame.info.height;
+  const W = full.info.width;
+  const H = full.info.height;
+  const points = [];
+  for (let y = 0; y < fh; y += 1) {
+    for (let x = 0; x < fw; x += 1) {
+      const a = frame.data[(y * fw + x) * 4 + 3];
+      if (a > 0) points.push(x, y, a);
+    }
+  }
+  if (!points.length) return { dx: 0, dy: 0 };
+  const score = (dx, dy, stride) => {
+    let total = 0;
+    for (let i = 0; i < points.length; i += 3 * stride) {
+      const x = points[i] + dx;
+      const y = points[i + 1] + dy;
+      const a = x >= 0 && y >= 0 && x < W && y < H ? full.data[(y * W + x) * 4 + 3] : 0;
+      total += Math.abs(points[i + 2] - a);
+    }
+    return total;
+  };
+  // Primero con una muestra de puntos para descartar rápido, después se revisan los mejores con todos
+  const sampleStride = Math.max(1, Math.floor(points.length / 3 / 600));
+  const candidates = [];
+  for (let dy = -maxShift; dy <= maxShift; dy += 1) {
+    for (let dx = -maxShift; dx <= maxShift; dx += 1) {
+      candidates.push({ dx, dy, s: score(dx, dy, sampleStride) });
+    }
+  }
+  candidates.sort((a, b) => a.s - b.s);
+  let best = null;
+  for (const c of candidates.slice(0, 8)) {
+    const s = score(c.dx, c.dy, 1);
+    if (!best || s < best.s) best = { dx: c.dx, dy: c.dy, s };
+  }
+  return best;
+}
+
+// Pasa el frame a un lienzo del mismo tamaño que el texto completo, en su lugar
+function placeBratFrame(frame, full, dx, dy) {
+  const W = full.info.width;
+  const H = full.info.height;
+  const fw = frame.info.width;
+  const fh = frame.info.height;
+  if (dx === 0 && dy === 0 && fw === W && fh === H) return frame.data;
+  const out = Buffer.alloc(W * H * 4);
+  for (let y = 0; y < fh; y += 1) {
+    const ty = y + dy;
+    if (ty < 0 || ty >= H) continue;
+    const x0 = Math.max(0, -dx);
+    const x1 = Math.min(fw, W - dx);
+    if (x1 <= x0) continue;
+    frame.data.copy(out, (ty * W + x0 + dx) * 4, (y * fw + x0) * 4, (y * fw + x1) * 4);
+  }
+  return out;
+}
+
+async function buildBratAnimatedSticker(rawText) {
+  const layout = await layoutBrat(rawText);
+  const { px, lines, box } = layout;
+  const tokens = lines.flatMap((line) => line.tokens);
+  tokens.forEach((tok, i) => {
+    tok.index = i;
+  });
+
+  // Una sola palabra: letra por letra. Si no, palabra por palabra.
+  const singleChars = tokens.length === 1 ? splitGraphemes(tokens[0].text).length : 0;
+  const letterMode = singleChars >= 2 && singleChars <= BRAT_ANIM_MAX_STEPS;
+  const units = letterMode ? singleChars : tokens.length;
+  const perStep = Math.ceil(units / BRAT_ANIM_MAX_STEPS);
+  const steps = Math.ceil(units / perStep);
+  const stepMs = Math.max(
+    BRAT_ANIM_MIN_STEP_MS,
+    Math.min(letterMode ? BRAT_ANIM_LETTER_MS : BRAT_ANIM_WORD_MS, Math.floor(BRAT_ANIM_MAX_REVEAL_MS / steps))
+  );
+  const visibleFor = (shown) => (tok) => (letterMode ? shown : tok.index < shown ? Infinity : 0);
+  const hasEmoji = tokens.some((tok) => new RegExp(BRAT_EMOJI_RE.source, 'u').test(tok.text));
+
+  const full = await renderBratText(bratLayoutMarkup(layout), px, { raw: true });
+  const sharp = await getSharp();
+  const W = full.info.width;
+  const H = full.info.height;
+  const fits = W <= box && H <= box;
+  // Lo que más corre un frame es la parte de un emoji que sobresale de las letras (menos de 0.35 de la letra)
+  const maxShift = Math.min(60, Math.ceil(px * 0.35));
+
+  // Las imágenes de cada paso (sin comprimir), ya en el lugar del texto completo
+  const layers = [];
+  for (let step = 1; step <= steps; step += 1) {
+    const shown = Math.min(units, step * perStep);
+    if (shown >= units) {
+      layers.push(full.data);
+      continue;
+    }
+    const frame = await renderBratText(bratLayoutMarkup(layout, visibleFor(shown)), px, { raw: true });
+    // Sin emojis ocultos, el frame tiene la misma tinta que el texto completo y no hace falta buscar
+    const same = frame.info.width === W && frame.info.height === H;
+    const { dx, dy } = same && !hasEmoji ? { dx: 0, dy: 0 } : findBratFrameOffset(frame, full, maxShift);
+    layers.push(placeBratFrame(frame, full, dx, dy));
+  }
+
+  const composeFrame = async (layer) => {
+    let input = sharp(layer, { raw: { width: W, height: H, channels: 4 } });
+    input = fits ? input.png() : input.resize(box, box, { fit: 'inside' }).png();
+    return sharp({
+      create: { width: BRAT_SIZE, height: BRAT_SIZE, channels: 3, background: { r: 255, g: 255, b: 255 } },
+    })
+      .composite([{ input: await input.toBuffer(), left: BRAT_PADDING, top: BRAT_PADDING }])
+      .png()
+      .toBuffer();
+  };
+  const pngFrames = [];
+  // Si todo aparece de una vez (un solo emoji, por ejemplo), empieza en blanco para que se note
+  if (layers.length === 1) pngFrames.push(await composeFrame(Buffer.alloc(W * H * 4)));
+  for (const layer of layers) pngFrames.push(await composeFrame(layer));
+
+  // Todos los frames completos y sin mezcla, como en los stickers de video (ver fullFrames)
+  let buffer = null;
+  let quality = null;
+  for (const q of BRAT_ANIM_QUALITIES) {
+    const frames = [];
+    for (let i = 0; i < pngFrames.length; i += 1) {
+      const webp = await sharp(pngFrames[i]).webp({ quality: q, effort: 4 }).toBuffer();
+      frames.push(await Webp.Image.generateFrame({
+        buffer: webp,
+        delay: i === pngFrames.length - 1 ? BRAT_ANIM_HOLD_MS : stepMs,
+        blend: false,
+        dispose: false,
+      }));
+    }
+    buffer = await Webp.Image.save(null, { frames, width: BRAT_SIZE, height: BRAT_SIZE, loops: 0, bgColor: [255, 255, 255, 255] });
+    quality = q;
+    if (buffer.length <= BRAT_ANIM_MAX_BYTES) break;
+  }
+
+  return {
+    buffer,
+    width: BRAT_SIZE,
+    height: BRAT_SIZE,
+    fontPx: px,
+    lines: lines.length,
+    frames: pngFrames.length,
+    stepMs,
+    quality,
+    mode: letterMode ? 'letras' : 'palabras',
+  };
 }
 
 // ---------- Voz para /brat-voz y compañía (EXPERIMENTAL; Piper y Kokoro) ----------
@@ -5264,7 +5541,8 @@ async function handleStickerEditJob(msg, commandName, commandSpec, media, mode, 
 }
 
 // /brat texto: sticker estático con el texto en negro sobre fondo blanco
-async function handleBratJob(msg, commandName, bratText, ackPromise = null) {
+// /bratvid texto (animated): el mismo sticker, con las palabras apareciendo una por una
+async function handleBratJob(msg, commandName, bratText, ackPromise = null, { animated = false } = {}) {
   const startedAt = Date.now();
   await refreshExternalConfig();
   const sock = await waitForActiveSock();
@@ -5294,21 +5572,22 @@ async function handleBratJob(msg, commandName, bratText, ackPromise = null) {
   ));
 
   try {
-    const result = await buildBratSticker(bratText);
+    const result = animated ? await buildBratAnimatedSticker(bratText) : await buildBratSticker(bratText);
     const tagged = await addStickerExif(result.buffer, CONFIG.packName, CONFIG.authorName);
 
     await waitAfterAck(ackPromise, delayPromise);
     const sendSock = (await waitForActiveSock()) || sock;
     await sendQueue.enqueue(() => sendPlainSticker(sendSock, jid, msg, {
       webpBuffer: tagged,
-      isAnimated: false,
+      isAnimated: animated,
       width: result.width,
       height: result.height,
     }));
 
+    const animInfo = animated ? ` · ${result.frames} frames (${result.mode}, ${result.stepMs} ms, q${result.quality})` : '';
     logLine(
       'INFO',
-      `[OK] [${jobTag(msg)}] ${commandName} -> ${jid} | ${[...bratText].length} caracteres · ${result.lines} línea(s) · letra ${result.fontPx}px | ${(tagged.length / 1024).toFixed(0)} KB | ${formatJobTiming(msg, startedAt)}`
+      `[OK] [${jobTag(msg)}] ${commandName} -> ${jid} | ${[...bratText].length} caracteres · ${result.lines} línea(s) · letra ${result.fontPx}px${animInfo} | ${(tagged.length / 1024).toFixed(0)} KB | ${formatJobTiming(msg, startedAt)}`
     );
   } catch (err) {
     const message = err?.message || String(err);
@@ -5654,7 +5933,7 @@ async function startBot() {
         clearPairingCodeFile();
         logLine(
           'INFO',
-          `[CONECTADO] Bot activo (${CONFIG.botNumber}) | Privado: ${CONFIG.privateOnlyOwnerAndSelf ? 'solo dueño+propio' : 'todos'} | Grupos: ${CONFIG.respondInGroupsOnlySelf ? `por permiso (|permiso-on) · ${dynamicAllowedGroups.size + CONFIG.allowedGroupJids.length} habilitado(s) · ACK ${CONFIG.groupAckMode} · cooldown ${Math.round(CONFIG.groupUserCooldownMs / 1000)}s` : 'desactivado'} | Tope/min: ${CONFIG.maxStickersPerMinutePerUser || '∞'} por usuario · ${CONFIG.maxStickersPerMinuteGlobal || '∞'} total | Prefijos: ${CONFIG.commandPrefixes.join(' ')} | Comandos: /s1..7, /largo[1..7], /medio[1..7], /nitido[1..7], /loop[1..7], /fijo[1..7], /tktk, /dl, /descargar, /r1..5, /brat, /brat-voz/-mujer/-es/-robot/-dora/-alex/-santa (experimental), /borde, /borderon, /borderoff, -border, -border2, /id, /menu (/help, .menu)`
+          `[CONECTADO] Bot activo (${CONFIG.botNumber}) | Privado: ${CONFIG.privateOnlyOwnerAndSelf ? 'solo dueño+propio' : 'todos'} | Grupos: ${CONFIG.respondInGroupsOnlySelf ? `por permiso (|permiso-on) · ${dynamicAllowedGroups.size + CONFIG.allowedGroupJids.length} habilitado(s) · ACK ${CONFIG.groupAckMode} · cooldown ${Math.round(CONFIG.groupUserCooldownMs / 1000)}s` : 'desactivado'} | Tope/min: ${CONFIG.maxStickersPerMinutePerUser || '∞'} por usuario · ${CONFIG.maxStickersPerMinuteGlobal || '∞'} total | Prefijos: ${CONFIG.commandPrefixes.join(' ')} | Comandos: /s1..7, /largo[1..7], /medio[1..7], /nitido[1..7], /loop[1..7], /fijo[1..7], /tktk, /dl, /descargar, /r1..5, /brat, /bratvid, /brat-voz/-mujer/-es/-robot/-dora/-alex/-santa (experimental), /borde, /borderon, /borderoff, -border, -border2, /id, /menu (/help, .menu)`
         );
       }
 
@@ -5848,17 +6127,24 @@ async function startBot() {
         }
 
         if (HELP_COMMANDS.includes(firstToken)) {
+          // "/menu texto" muestra solo esa parte; si la palabra no es una parte, el menú completo
+          const section = findMenuSection(text.trim().split(/\s+/)[1]);
           ackQueue.enqueue(async () => {
             const active = await waitForActiveSock();
             if (!active) return;
             await markMessageReadIfPrivate(active, msg);
-            await sendHumanTextReply(active, jid, msg, buildHelpText({ isSelf: msg.key.fromMe === true }));
+            await sendHumanTextReply(active, jid, msg, buildHelpText({
+              isSelf: msg.key.fromMe === true,
+              pushName: msg.pushName,
+              section,
+            }));
           });
           continue;
         }
 
         const bratVoiceSpec = BRAT_VOICE_COMMANDS[firstToken];
-        if (firstToken === '/brat' || bratVoiceSpec) {
+        const bratAnimated = BRAT_ANIM_COMMANDS.has(firstToken);
+        if (firstToken === '/brat' || bratVoiceSpec || bratAnimated) {
           // El texto va después del comando (se respetan los saltos de línea);
           // si no hay, se usa el texto del mensaje al que responde
           let bratText = text.trim().replace(/^\S+\s*/, '');
@@ -5867,8 +6153,9 @@ async function startBot() {
             bratText = (extractCommandText(quoted?.quotedMessage) || '').trim();
           }
           const queuePosBrat = processingQueue.activeCount + processingQueue.pendingCount + 1;
+          const ackSpec = bratVoiceSpec || (bratAnimated ? { label: 'texto animado' } : null);
           const ackPromise = bratText
-            ? scheduleAckReply(msg, buildAckText(displayFirstToken, bratVoiceSpec, 'brat', null, queuePosBrat))
+            ? scheduleAckReply(msg, buildAckText(displayFirstToken, ackSpec, 'brat', null, queuePosBrat))
             : null;
           logLine(
             'INFO',
@@ -5876,7 +6163,7 @@ async function startBot() {
           );
           processingQueue.enqueue(() => (bratVoiceSpec
             ? handleBratVoiceJob(msg, displayFirstToken, bratText, bratVoiceSpec, ackPromise)
-            : handleBratJob(msg, displayFirstToken, bratText, ackPromise)));
+            : handleBratJob(msg, displayFirstToken, bratText, ackPromise, { animated: bratAnimated })));
           continue;
         }
 
