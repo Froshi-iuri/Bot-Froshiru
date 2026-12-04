@@ -31,3 +31,6 @@ pruebas/
 # Voz (Piper): el entorno de Python y los modelos se instalan aparte (ver tts/LEEME.md)
 tts/venv/
 tts/voces/
+
+# Fuente de emojis de /brat (Noto Color Emoji, la descarga el bot)
+fonts/

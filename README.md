@@ -199,7 +199,8 @@ Se escriben pegadas al comando con un guion y se pueden combinar en cualquier or
 - Los saltos de línea que escribas se respetan. Los emojis salen a color.
 - Responde a un mensaje con solo `/brat` para usar el texto de ese mensaje.
 - Máximo 300 caracteres. Las palabras larguísimas se parten.
-- Usa Arial Narrow si está instalada (Windows la trae). En Linux conviene instalar `fonts-noto-color-emoji` para los emojis a color. Las banderas (🇨🇴) no salen a color en Windows, porque su fuente de emojis no las tiene.
+- Usa Arial Narrow si está instalada (Windows la trae).
+- Los emojis se dibujan con **Noto Color Emoji** (de Google, licencia libre OFL), de estilo parecido al de WhatsApp y con banderas. El bot la descarga sola la primera vez que arranca (25 MB, a la carpeta `fonts/`, comprobando que el archivo sea el correcto). Mientras no esté, usa la fuente de emojis del sistema.
 
 ### Sticker de texto con voz 🧪 (experimental)
 

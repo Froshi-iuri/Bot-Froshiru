@@ -61,7 +61,8 @@ El repositorio solo contiene el código del bot (MIT). Las librerías se descarg
 | yt-dlp (programa externo) | Unlicense | Descargas de `/dl` y `/tktk` |
 | Piper / `piper-tts` (externo, opcional) | GPL-3.0-or-later (incluye espeak-ng, GPL-3.0) | Voces de los stickers con voz |
 | Modelos de voz (externos, opcionales) | Varias; ver [tts/LEEME.md](tts/LEEME.md) | Voces |
-| Fuentes Arial Narrow y Segoe UI Emoji | Licencia del sistema operativo | Las usa `/brat` desde Windows; **no se distribuyen** |
+| Noto Color Emoji (la descarga el bot) | SIL Open Font License 1.1 | Emojis de `/brat`; no está en el repositorio |
+| Fuentes Arial Narrow y Segoe UI Emoji | Licencia del sistema operativo | `/brat` las usa desde Windows (Segoe solo si falta Noto); **no se distribuyen** |
 
 ## 9. Si redistribuyes el bot
 

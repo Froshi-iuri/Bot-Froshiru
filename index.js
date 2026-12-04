@@ -4446,19 +4446,53 @@ const BRAT_MIN_FONT_PX = 22;
 const BRAT_MAX_CHARS = 300;
 const BRAT_TEXT_FONT = 'Arial Narrow,Liberation Sans Narrow,Roboto Condensed,Arial,sans-serif';
 const BRAT_REF_PX = 100;
+const BRAT_MAX_EMOJI_ONLY_PX = 320; // un texto de solo emojis se dibuja más grande
+// Noto Color Emoji (Google, licencia OFL): parecida a los emojis de WhatsApp y con banderas.
+// Pesa 25 MB, así que no va en el repositorio: el bot la descarga la primera vez (versión fija,
+// comprobada con SHA-256). Mientras no esté, se usa la fuente de emojis del sistema.
+const NOTO_EMOJI_FONT = {
+  file: path.resolve('./fonts/NotoColorEmoji-Regular.ttf'),
+  url: 'https://raw.githubusercontent.com/google/fonts/142c8963e7606b510c93a644c82a4c4cdeae6ef9/ofl/notocoloremoji/NotoColorEmoji-Regular.ttf',
+  sha256: '4d82a18d8d95f60ba883ce242bbadbf84a576e987745dd7ba38d71c67cff2d73',
+};
 const BRAT_EMOJI_FONTS = [
-  { file: path.join(process.env.WINDIR || 'C:/Windows', 'Fonts', 'seguiemj.ttf'), family: 'Segoe UI Emoji' },
+  { file: NOTO_EMOJI_FONT.file, family: 'Noto Color Emoji' },
   { file: '/usr/share/fonts/truetype/noto/NotoColorEmoji.ttf', family: 'Noto Color Emoji' },
   { file: '/usr/share/fonts/noto/NotoColorEmoji.ttf', family: 'Noto Color Emoji' },
   { file: '/usr/share/fonts/google-noto-emoji/NotoColorEmoji.ttf', family: 'Noto Color Emoji' },
+  { file: path.join(process.env.WINDIR || 'C:/Windows', 'Fonts', 'seguiemj.ttf'), family: 'Segoe UI Emoji' },
   { file: '/System/Library/Fonts/Apple Color Emoji.ttc', family: 'Apple Color Emoji' },
 ];
 const BRAT_EMOJI_RE = /([\p{Extended_Pictographic}\p{Emoji_Modifier}\p{Regional_Indicator}\u200d\ufe0f\u20e3]+)/gu;
 let bratEmojiFont;
+// Pango se queda con la primera fuente de emojis que se carga en el proceso: si /brat ya usó otra,
+// Noto recién descargada se aplica al reiniciar el bot.
+let bratEmojiFontUsed = false;
 
 function getBratEmojiFont() {
   if (bratEmojiFont === undefined) bratEmojiFont = BRAT_EMOJI_FONTS.find((f) => existsSync(f.file)) || null;
   return bratEmojiFont;
+}
+
+async function ensureNotoEmojiFont() {
+  if (existsSync(NOTO_EMOJI_FONT.file)) return;
+  const tmpPath = `${NOTO_EMOJI_FONT.file}.descargando`;
+  try {
+    logLine('INFO', '[BRAT] Descargando la fuente de emojis Noto Color Emoji (25 MB, solo la primera vez)...');
+    const res = await fetch(NOTO_EMOJI_FONT.url, { signal: AbortSignal.timeout(5 * 60_000) });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const data = Buffer.from(await res.arrayBuffer());
+    const hash = crypto.createHash('sha256').update(data).digest('hex');
+    if (hash !== NOTO_EMOJI_FONT.sha256) throw new Error('el archivo descargado no coincide con el esperado');
+    await fs.mkdir(path.dirname(NOTO_EMOJI_FONT.file), { recursive: true });
+    await fs.writeFile(tmpPath, data);
+    await fs.rename(tmpPath, NOTO_EMOJI_FONT.file);
+    if (!bratEmojiFontUsed) bratEmojiFont = undefined; // se elige de nuevo en el próximo /brat
+    logLine('INFO', `[BRAT] Fuente de emojis lista${bratEmojiFontUsed ? ' (se usará al reiniciar el bot)' : ''}.`);
+  } catch (err) {
+    await fs.rm(tmpPath, { force: true }).catch(() => {});
+    logLine('WARN', `[BRAT] No se pudo descargar la fuente de emojis (${err?.message || err}). Se usa la del sistema; se reintentará al reiniciar.`);
+  }
 }
 
 function bratMarkup(text) {
@@ -4470,6 +4504,7 @@ function bratMarkup(text) {
 // Pango trabaja en puntos: con "Fuente 10" el tamaño en píxeles es 10 * dpi / 72
 async function renderBratText(markup, px) {
   const emoji = getBratEmojiFont();
+  bratEmojiFontUsed = true;
   const sharp = await getSharp();
   return sharp({
     text: {
@@ -4548,6 +4583,8 @@ async function buildBratSticker(rawText) {
   if (!words.some((w) => w !== '\n')) throw new Error('BRAT_EMPTY');
 
   const box = BRAT_SIZE - BRAT_PADDING * 2;
+  const onlyEmoji = !text.replace(BRAT_EMOJI_RE, '').replace(/\s/g, '');
+  const maxPx = onlyEmoji ? BRAT_MAX_EMOJI_ONLY_PX : BRAT_MAX_FONT_PX;
   const wrapLH = (m) => `<span line_height="${BRAT_LINE_HEIGHT}">${m}</span>`;
   const unique = [...new Set(words.filter((w) => w !== '\n'))];
   const refWidths = new Map(await Promise.all(unique.map(async (w) => [w, await measureBratWidth(bratMarkup(w), BRAT_REF_PX)])));
@@ -4559,7 +4596,7 @@ async function buildBratSticker(rawText) {
 
   let chosen = null;
   for (const splitLong of [false, true]) {
-    for (let px = BRAT_MAX_FONT_PX; px >= (splitLong ? BRAT_MIN_FONT_PX : BRAT_SPLIT_BELOW_PX); px -= 2) {
+    for (let px = maxPx; px >= (splitLong ? BRAT_MIN_FONT_PX : BRAT_SPLIT_BELOW_PX); px -= 2) {
       const k = px / BRAT_REF_PX;
       const tokens = words.map((w) => (w === '\n' ? '\n' : { text: w, w: refWidths.get(w) * k }));
       const lines = wrapBratTokens(tokens, refSpace * k, box, splitLong);
@@ -6158,6 +6195,7 @@ async function init() {
   await fs.mkdir(CONFIG.staticCoversDir, { recursive: true });
 
   await prepareFirstLink();
+  ensureNotoEmojiFont(); // en segundo plano: no retrasa el arranque
   await startBot();
 }
 
