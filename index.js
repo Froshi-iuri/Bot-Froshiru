@@ -4626,8 +4626,9 @@ async function handleCropMediaJob(msg, content, commandName, commandSpec, ackPro
 const BRAT_SIZE = 512;
 const BRAT_PADDING = 16;
 const BRAT_MAX_FONT_PX = 170;
-const BRAT_MIN_FONT_PX = 22;
-const BRAT_MAX_CHARS = 300;
+const BRAT_MIN_FONT_PX = 10; // con textos muy largos la letra se achica mucho, pero entra
+const BRAT_MAX_WORDS = 500;
+const BRAT_MAX_CHARS = 4_000; // tope de seguridad para textos sin espacios (no tienen "palabras")
 const BRAT_TEXT_FONT = 'Arial Narrow,Liberation Sans Narrow,Roboto Condensed,Arial,sans-serif';
 const BRAT_REF_PX = 100;
 const BRAT_MAX_EMOJI_ONLY_PX = 320; // un texto de solo emojis se dibuja más grande
@@ -4787,15 +4788,29 @@ const bratWrapLineHeight = (markup) => `<span line_height="${BRAT_LINE_HEIGHT}">
 // Elige el tamaño de letra más grande con el que el texto entra en el sticker, y reparte las líneas
 async function layoutBrat(rawText) {
   const text = rawText.replace(/\r/g, '').replace(/[ \t]+/g, ' ').replace(/ ?\n ?/g, '\n').replace(/\n{2,}/g, '\n').trim().slice(0, BRAT_MAX_CHARS);
-  // Los saltos de línea que escribe la persona se respetan
-  const words = text.split(/( |\n)/).filter((t) => t && t !== ' ');
+  // Los saltos de línea que escribe la persona se respetan. Pasado el tope de palabras, se corta.
+  let wordCount = 0;
+  const words = text.split(/( |\n)/)
+    .filter((t) => t && t !== ' ')
+    .filter((t) => t === '\n' || ++wordCount <= BRAT_MAX_WORDS);
+  while (words.at(-1) === '\n') words.pop();
   if (!words.some((w) => w !== '\n')) throw new Error('BRAT_EMPTY');
 
   const box = BRAT_SIZE - BRAT_PADDING * 2;
   const onlyEmoji = !text.replace(BRAT_EMOJI_RE, '').replace(/\s/g, '');
   const maxPx = onlyEmoji ? BRAT_MAX_EMOJI_ONLY_PX : BRAT_MAX_FONT_PX;
   const unique = [...new Set(words.filter((w) => w !== '\n'))];
-  const refWidths = new Map(await Promise.all(unique.map(async (w) => [w, await measureBratWidth(bratMarkup(w), BRAT_REF_PX)])));
+  // Se miden de a 16 palabras para no llenar la cola de sharp con cientos de textos a la vez
+  const refWidths = new Map();
+  for (let i = 0; i < unique.length; i += 16) {
+    const batch = unique.slice(i, i + 16);
+    // Una palabra larguísima a 100 px no cabe en una imagen (unos 32 000 px): se mide 10 veces más chica
+    const widths = await Promise.all(batch.map(async (w) => {
+      const scale = w.length > 150 ? 10 : 1;
+      return (await measureBratWidth(bratMarkup(w), BRAT_REF_PX / scale)) * scale;
+    }));
+    batch.forEach((w, j) => refWidths.set(w, widths[j]));
+  }
   const refSpace = (await measureBratWidth('a a', BRAT_REF_PX)) - (await measureBratWidth('aa', BRAT_REF_PX));
   const one = await renderBratText(bratWrapLineHeight('Ág'), BRAT_REF_PX);
   const two = await renderBratText(bratWrapLineHeight('Ág\nÁg'), BRAT_REF_PX);
@@ -4857,7 +4872,8 @@ const BRAT_ANIM_MAX_REVEAL_MS = 8_000; // con muchas palabras, cada paso dura me
 const BRAT_ANIM_MIN_STEP_MS = 200;
 const BRAT_ANIM_HOLD_MS = 2_000; // el texto completo se queda quieto antes de repetir
 const BRAT_ANIM_MAX_BYTES = 480 * 1024; // WhatsApp pide stickers animados de 500 KB como máximo
-const BRAT_ANIM_QUALITIES = [85, 70, 55, 40];
+const BRAT_ANIM_QUALITIES = [85, 70, 55]; // más abajo la letra chica se ve borrosa: mejor menos pasos
+const BRAT_ANIM_MIN_STEPS = 8; // pasos que se intentan mantener bajando la calidad
 
 // Un frame de /bratvid puede quedar corrido unos píxeles respecto del texto completo: sharp recorta
 // la imagen a la tinta y a los emojis que faltan no se les puede dar la misma tinta. Se busca el
@@ -4934,12 +4950,6 @@ async function buildBratAnimatedSticker(rawText) {
   const singleChars = tokens.length === 1 ? splitGraphemes(tokens[0].text).length : 0;
   const letterMode = singleChars >= 2 && singleChars <= BRAT_ANIM_MAX_STEPS;
   const units = letterMode ? singleChars : tokens.length;
-  const perStep = Math.ceil(units / BRAT_ANIM_MAX_STEPS);
-  const steps = Math.ceil(units / perStep);
-  const stepMs = Math.max(
-    BRAT_ANIM_MIN_STEP_MS,
-    Math.min(letterMode ? BRAT_ANIM_LETTER_MS : BRAT_ANIM_WORD_MS, Math.floor(BRAT_ANIM_MAX_REVEAL_MS / steps))
-  );
   const visibleFor = (shown) => (tok) => (letterMode ? shown : tok.index < shown ? Infinity : 0);
   const hasEmoji = tokens.some((tok) => new RegExp(BRAT_EMOJI_RE.source, 'u').test(tok.text));
 
@@ -4951,21 +4961,6 @@ async function buildBratAnimatedSticker(rawText) {
   // Lo que más corre un frame es la parte de un emoji que sobresale de las letras (menos de 0.35 de la letra)
   const maxShift = Math.min(60, Math.ceil(px * 0.35));
 
-  // Las imágenes de cada paso (sin comprimir), ya en el lugar del texto completo
-  const layers = [];
-  for (let step = 1; step <= steps; step += 1) {
-    const shown = Math.min(units, step * perStep);
-    if (shown >= units) {
-      layers.push(full.data);
-      continue;
-    }
-    const frame = await renderBratText(bratLayoutMarkup(layout, visibleFor(shown)), px, { raw: true });
-    // Sin emojis ocultos, el frame tiene la misma tinta que el texto completo y no hace falta buscar
-    const same = frame.info.width === W && frame.info.height === H;
-    const { dx, dy } = same && !hasEmoji ? { dx: 0, dy: 0 } : findBratFrameOffset(frame, full, maxShift);
-    layers.push(placeBratFrame(frame, full, dx, dy));
-  }
-
   const composeFrame = async (layer) => {
     let input = sharp(layer, { raw: { width: W, height: H, channels: 4 } });
     input = fits ? input.png() : input.resize(box, box, { fit: 'inside' }).png();
@@ -4976,41 +4971,77 @@ async function buildBratAnimatedSticker(rawText) {
       .png()
       .toBuffer();
   };
-  const pngFrames = [];
-  // Si todo aparece de una vez (un solo emoji, por ejemplo), empieza en blanco para que se note
-  if (layers.length === 1) pngFrames.push(await composeFrame(Buffer.alloc(W * H * 4)));
-  for (const layer of layers) pngFrames.push(await composeFrame(layer));
+  const encodeFrame = (png, quality) => sharp(png).webp({ quality, effort: 4 }).toBuffer();
+  const finalPng = await composeFrame(full.data);
 
-  // Todos los frames completos y sin mezcla, como en los stickers de video (ver fullFrames)
-  let buffer = null;
-  let quality = null;
+  // Con mucho texto cada frame pesa más: se elige la mejor calidad con la que entran al menos
+  // BRAT_ANIM_MIN_STEPS pasos en el peso máximo, y si no, menos pasos (aparecen más palabras a la vez).
+  // Un frame pesa, en promedio, algo más de la mitad del último (el que tiene todo el texto).
+  const wantedSteps = Math.ceil(units / Math.ceil(units / BRAT_ANIM_MAX_STEPS));
+  let quality = BRAT_ANIM_QUALITIES.at(-1);
+  let maxSteps = 2;
   for (const q of BRAT_ANIM_QUALITIES) {
+    const finalBytes = (await encodeFrame(finalPng, q)).length;
+    const fitSteps = Math.floor((BRAT_ANIM_MAX_BYTES * 0.9) / (finalBytes * 0.6));
+    quality = q;
+    maxSteps = Math.max(2, fitSteps);
+    if (fitSteps >= Math.min(wantedSteps, BRAT_ANIM_MIN_STEPS)) break;
+  }
+
+  let stepsTarget = Math.min(wantedSteps, maxSteps);
+  for (;;) {
+    const perStep = Math.ceil(units / stepsTarget);
+    const steps = Math.ceil(units / perStep);
+    const stepMs = Math.max(
+      BRAT_ANIM_MIN_STEP_MS,
+      Math.min(letterMode ? BRAT_ANIM_LETTER_MS : BRAT_ANIM_WORD_MS, Math.floor(BRAT_ANIM_MAX_REVEAL_MS / steps))
+    );
+
+    const pngFrames = [];
+    // Si todo aparece de una vez (un solo emoji, por ejemplo), empieza en blanco para que se note
+    if (steps === 1) pngFrames.push(await composeFrame(Buffer.alloc(W * H * 4)));
+    for (let step = 1; step <= steps; step += 1) {
+      const shown = Math.min(units, step * perStep);
+      if (shown >= units) {
+        pngFrames.push(finalPng);
+        continue;
+      }
+      const frame = await renderBratText(bratLayoutMarkup(layout, visibleFor(shown)), px, { raw: true });
+      // Sin emojis ocultos, el frame tiene la misma tinta que el texto completo y no hace falta buscar
+      const same = frame.info.width === W && frame.info.height === H;
+      const { dx, dy } = same && !hasEmoji ? { dx: 0, dy: 0 } : findBratFrameOffset(frame, full, maxShift);
+      pngFrames.push(await composeFrame(placeBratFrame(frame, full, dx, dy)));
+    }
+
+    // Todos los frames completos y sin mezcla, como en los stickers de video (ver fullFrames)
     const frames = [];
     for (let i = 0; i < pngFrames.length; i += 1) {
-      const webp = await sharp(pngFrames[i]).webp({ quality: q, effort: 4 }).toBuffer();
       frames.push(await Webp.Image.generateFrame({
-        buffer: webp,
+        buffer: await encodeFrame(pngFrames[i], quality),
         delay: i === pngFrames.length - 1 ? BRAT_ANIM_HOLD_MS : stepMs,
         blend: false,
         dispose: false,
       }));
     }
-    buffer = await Webp.Image.save(null, { frames, width: BRAT_SIZE, height: BRAT_SIZE, loops: 0, bgColor: [255, 255, 255, 255] });
-    quality = q;
-    if (buffer.length <= BRAT_ANIM_MAX_BYTES) break;
-  }
+    const buffer = await Webp.Image.save(null, { frames, width: BRAT_SIZE, height: BRAT_SIZE, loops: 0, bgColor: [255, 255, 255, 255] });
 
-  return {
-    buffer,
-    width: BRAT_SIZE,
-    height: BRAT_SIZE,
-    fontPx: px,
-    lines: lines.length,
-    frames: pngFrames.length,
-    stepMs,
-    quality,
-    mode: letterMode ? 'letras' : 'palabras',
-  };
+    // Si la estimación se quedó corta, se repite con menos pasos
+    if (buffer.length > BRAT_ANIM_MAX_BYTES && steps > 2) {
+      stepsTarget = Math.max(2, Math.floor(steps * 0.7));
+      continue;
+    }
+    return {
+      buffer,
+      width: BRAT_SIZE,
+      height: BRAT_SIZE,
+      fontPx: px,
+      lines: lines.length,
+      frames: pngFrames.length,
+      stepMs,
+      quality,
+      mode: letterMode ? 'letras' : perStep > 1 ? `de a ${perStep} palabras` : 'palabras',
+    };
+  }
 }
 
 // ---------- Voz para /brat-voz y compañía (EXPERIMENTAL; Piper y Kokoro) ----------

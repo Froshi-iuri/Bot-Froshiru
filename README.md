@@ -197,10 +197,10 @@ Se escriben pegadas al comando con un guion y se pueden combinar en cualquier or
 | `/bratvid texto` (o `/bratv`) | El mismo sticker, pero animado: las palabras aparecen una por una y al final se queda quieto 2 s. Una sola palabra aparece letra por letra | `/bratvid no puede ser` |
 
 - La letra se hace lo más grande posible y las líneas se justifican (se reparten de borde a borde), menos la última.
-- `/bratvid` se arma en tu PC en menos de un segundo y pesa menos de 500 KB (el máximo que pide WhatsApp para stickers animados). Con más de 30 palabras, aparecen de a dos o tres.
+- `/bratvid` se arma en tu PC en alrededor de un segundo y pesa menos de 500 KB (el máximo que pide WhatsApp para stickers animados). Con más de 30 palabras aparecen de a varias, y con textos muy largos, en tandas más grandes para no pasarse de ese peso.
 - Los saltos de línea que escribas se respetan. Los emojis salen a color.
 - Responde a un mensaje con solo `/brat` para usar el texto de ese mensaje.
-- Máximo 300 caracteres. Las palabras larguísimas se parten.
+- Hasta 500 palabras (y 4000 caracteres). Con mucho texto la letra se achica bastante, hasta 10 px. Las palabras larguísimas se parten.
 - Usa Arial Narrow si está instalada (Windows la trae).
 - Los emojis se dibujan con **Noto Color Emoji** (de Google, licencia libre OFL), de estilo parecido al de WhatsApp y con banderas. El bot la descarga sola la primera vez que arranca (25 MB, a la carpeta `fonts/`, comprobando que el archivo sea el correcto). Mientras no esté, usa la fuente de emojis del sistema.
 
