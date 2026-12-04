@@ -127,7 +127,7 @@ Cuidados con la sesión:
 
 ## 5. Comandos
 
-Escribe los comandos en el chat. Funcionan con cualquiera de los prefijos `/`, `|`, `#` o `!` (por ejemplo `/s1` o `!s1`). Con `/help` (o `/ayuda`) el bot muestra la lista.
+Escribe los comandos en el chat. Funcionan con cualquiera de los prefijos `/`, `|`, `#` o `!` (por ejemplo `/s1` o `!s1`). Con `/menu` (o `.menu`, `/help`, `/ayuda`) el bot muestra el menú.
 
 ### Cómo pedir un sticker
 
@@ -186,6 +186,18 @@ Se escriben pegadas al comando con un guion y se pueden combinar en cualquier or
 
 `-border`, `-border2` y `-tk0` funcionan con `/s`, `/largo`, `/medio`, `/nitido`, `/fijo` y `/loop`.
 
+### Sticker de texto (`/brat`)
+
+| Comando | Qué hace | Ejemplo |
+|---|---|---|
+| `/brat texto` | Sticker con el texto en letras negras sobre fondo blanco | `/brat cho perra` |
+
+- La letra se hace lo más grande posible y las líneas se justifican (se reparten de borde a borde), menos la última.
+- Los saltos de línea que escribas se respetan. Los emojis salen a color.
+- Responde a un mensaje con solo `/brat` para usar el texto de ese mensaje.
+- Máximo 300 caracteres. Las palabras larguísimas se parten.
+- Usa Arial Narrow si está instalada (Windows la trae). En Linux conviene instalar `fonts-noto-color-emoji` para los emojis a color. Las banderas (🇨🇴) no salen a color en Windows, porque su fuente de emojis no las tiene.
+
 ### TikTok y descargas
 
 | Comando | Qué hace | Ejemplo |
@@ -209,7 +221,7 @@ En los dos casos puedes **responder** a un mensaje que tenga el enlace escribien
 
 | Comando | Qué hace |
 |---|---|
-| `/help` o `/ayuda` | Lista de comandos |
+| `/menu`, `.menu`, `/help` o `/ayuda` | Menú con todos los comandos |
 | `/id` | Muestra el ID del chat o grupo. Escrito por privado desde tu número, muestra tu propio ID (útil para `OWNER_LIDS`) |
 
 ### Comandos del dueño

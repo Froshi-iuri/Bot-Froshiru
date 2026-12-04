@@ -2,7 +2,7 @@ import crypto from 'node:crypto';
 import { execFile } from 'node:child_process';
 import dns from 'node:dns';
 import fs from 'node:fs/promises';
-import { appendFileSync, renameSync, statSync } from 'node:fs';
+import { appendFileSync, existsSync, renameSync, statSync } from 'node:fs';
 import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
@@ -491,36 +491,52 @@ const BORDER_COMMANDS = {
 function buildHelpText({ isSelf = false } = {}) {
   const prefixes = CONFIG.commandPrefixes?.length ? CONFIG.commandPrefixes : DEFAULT_CONFIG.commandPrefixes;
   const p = prefixes[0] || '/';
+  const otherPrefixes = prefixes.filter((x) => x !== p);
   const lines = [
-    '*Comandos del bot*',
-    `Prefijos: ${prefixes.join('  ')}`,
+    '✨ *MENÚ DE STICKERS* ✨',
     '',
-    '*🔊 Stickers con audio* (responde a un video, o imagen + audio)',
-    `• *${p}s1*–*${p}s7* — rápido, altos FPS`,
-    `• *${p}largo* · *${p}medio* · *${p}nitido* — videos largos (< 1 MB)`,
-    `• *${p}loop* — bucle corto + audio completo (ej: *${p}loop 10 0:45*)`,
-    `• *${p}fijo* — imagen fija + audio largo (imagen sola = guarda portada)`,
-    '  Posiciones: 1 centro · 2 completo · 3-6 encuadres · 7 vertical 4:5',
-    `  Agrega *-border* para quitar bordes negros (ej: *${p}s1-border*, *${p}largo-border*)`,
-    `  *-border2* los quita aunque tengan marca de agua o texto encima (ej: *${p}s1-border2*)`,
-    `  La pantalla final de TikTok se quita sola; agrega *-tk0* para dejarla (ej: *${p}s1-tk0*)`,
+    '📌 *Cómo se usa*',
+    'Envía un video con el comando en la descripción, o *responde* a un video con el comando.',
     '',
-    '*📥 TikTok y descargas*',
-    `• *${p}tktk enlace* — TikTok a sticker con audio`,
-    `• *${p}dl enlace* — video HD sin marca (TikTok, X, YouTube, IG, FB, Reddit, Pinterest)`,
+    '🔊 *Stickers con sonido*',
+    `▸ *${p}s1* — sticker del video con su audio`,
+    `▸ *${p}largo* — para videos largos`,
+    `▸ *${p}nitido* — video largo, pero más nítido`,
+    `▸ *${p}medio* — punto medio entre los dos`,
+    `▸ *${p}loop 10* — repite 10 s del video con el audio completo`,
+    `▸ *${p}fijo* — imagen quieta con la canción completa`,
     '',
-    '*✂️ Recorte y bordes*',
-    `• *${p}r1*–*${p}r5* — recorte cuadrado (imagen, video, GIF o sticker)`,
-    `• *${p}borde* — quita bordes blancos de stickers o imágenes`,
+    '📐 *Encuadre:* agrega un número al comando',
+    '1 centro · 2 completo · 3 y 4 arriba · 5 y 6 abajo · 7 vertical',
+    `_Ejemplo: ${p}s2 usa el video completo, sin recortar_`,
     '',
-    '*ℹ️ Utilidad*',
-    `• *${p}help* — esta lista · *${p}id* — ID del chat`,
+    '✍️ *Sticker de texto*',
+    `▸ *${p}brat tu texto* — letras negras sobre fondo blanco`,
+    '',
+    '📥 *Desde un enlace*',
+    `▸ *${p}tktk enlace* — un TikTok convertido en sticker con sonido`,
+    `▸ *${p}dl enlace* — descarga el video (TikTok, YouTube, IG, X, FB…)`,
+    '',
+    '✂️ *Editar*',
+    `▸ *${p}r1* a *${p}r5* — recorta en cuadrado una imagen, video o sticker`,
+    `▸ *${p}borde* — quita los bordes blancos de un sticker`,
+    '',
+    '🧩 *Extras* (se pegan al final del comando)',
+    `▸ *-border* — quita franjas negras _(ej: ${p}s1-border)_`,
+    '▸ *-border2* — las quita aunque tengan texto encima',
+    '▸ *-tk0* — deja la pantalla final de TikTok',
+    '',
+    '💡 *Para que tus stickers no pierdan el sonido:* tócalo para que suene y guárdalo en favoritos ⭐',
   ];
+  if (otherPrefixes.length) {
+    lines.push('', `_También sirven ${otherPrefixes.join(' ')} en vez de ${p} · ${p}id muestra el ID del chat_`);
+  }
   if (isSelf) {
     lines.push(
       '',
-      '• *|permiso-on* / *|permiso-off* — activa o desactiva el bot en un grupo',
-      `• *${p}borderoff* / *${p}borderon* — quita o deja los bordes negros de los stickers en este chat`
+      '🔐 *Solo para el dueño del bot*',
+      '▸ *|permiso-on* / *|permiso-off* — activa o desactiva el bot en un grupo',
+      `▸ *${p}borderoff* / *${p}borderon* — quita siempre (o deja) las franjas negras en este chat`
     );
   }
   return lines.join('\n');
@@ -1298,6 +1314,9 @@ function clampLoopDuration(seconds) {
   return Math.max(CONFIG.minLoopSeconds, Math.min(CONFIG.maxLoopSeconds, rounded));
 }
 
+const HELP_COMMANDS = ['/help', '/ayuda', '/menu', '/menú', '/comandos'];
+const DOT_MENU_ALIASES = new Set(HELP_COMMANDS.map((cmd) => `.${cmd.slice(1)}`));
+
 function parseCommandPrefix(text, prefixes = CONFIG.commandPrefixes) {
   if (typeof text !== 'string') return null;
   const trimmed = text.trim();
@@ -1305,6 +1324,12 @@ function parseCommandPrefix(text, prefixes = CONFIG.commandPrefixes) {
 
   const firstTokenRaw = trimmed.split(/\s+/)[0];
   if (!firstTokenRaw) return null;
+
+  // ".menu" (y .help/.ayuda/.comandos) abre el menú aunque "." no sea un prefijo de comandos
+  const dotMenu = firstTokenRaw.toLowerCase();
+  if (DOT_MENU_ALIASES.has(dotMenu)) {
+    return { prefix: '.', rawCommand: dotMenu, normalizedCommand: '/menu' };
+  }
 
   const list = Array.isArray(prefixes) && prefixes.length > 0
     ? prefixes
@@ -3170,6 +3195,13 @@ function buildAckText(commandName, commandSpec, kind, sources, queuePos) {
     return `Recibido (${commandName} · ${commandSpec.label}). Procesando tu sticker, en un momento te lo envío...`;
   }
 
+  if (kind === 'brat') {
+    if (queuePos > 1) {
+      return `Recibido (${commandName}). En cola (#${queuePos}), en un momento te envío tu sticker de texto...`;
+    }
+    return `Recibido (${commandName}). Creando tu sticker de texto...`;
+  }
+
   if (kind === 'border') {
     if (queuePos > 1) {
       return `Recibido (${commandName}). En cola (#${queuePos}), quitando bordes, en un momento te envío el sticker...`;
@@ -3283,7 +3315,7 @@ function scheduleReaction(msg, emoji) {
 
 function isKnownCommand(cmd) {
   if (!cmd) return false;
-  if (['/id', '/gid', '/help', '/ayuda', '/dl', '/descargar', '/borderon', '/borderoff'].includes(cmd)) return true;
+  if (['/id', '/gid', ...HELP_COMMANDS, '/brat', '/dl', '/descargar', '/borderon', '/borderoff'].includes(cmd)) return true;
   if (/^\/tktk[1-7]?$/.test(cmd) || /^\/loop[1-7]?$/.test(cmd)) return true;
   return Boolean(
     COMMANDS[cmd]
@@ -4381,6 +4413,163 @@ async function handleCropMediaJob(msg, content, commandName, commandSpec, ackPro
   }
 }
 
+// ---------- /brat: sticker de texto negro sobre fondo blanco (con sharp/Pango) ----------
+const BRAT_SIZE = 512;
+const BRAT_PADDING = 16;
+const BRAT_MAX_FONT_PX = 170;
+const BRAT_MIN_FONT_PX = 22;
+const BRAT_MAX_CHARS = 300;
+const BRAT_TEXT_FONT = 'Arial Narrow,Liberation Sans Narrow,Roboto Condensed,Arial,sans-serif';
+const BRAT_REF_PX = 100;
+const BRAT_EMOJI_FONTS = [
+  { file: path.join(process.env.WINDIR || 'C:/Windows', 'Fonts', 'seguiemj.ttf'), family: 'Segoe UI Emoji' },
+  { file: '/usr/share/fonts/truetype/noto/NotoColorEmoji.ttf', family: 'Noto Color Emoji' },
+  { file: '/usr/share/fonts/noto/NotoColorEmoji.ttf', family: 'Noto Color Emoji' },
+  { file: '/usr/share/fonts/google-noto-emoji/NotoColorEmoji.ttf', family: 'Noto Color Emoji' },
+  { file: '/System/Library/Fonts/Apple Color Emoji.ttc', family: 'Apple Color Emoji' },
+];
+const BRAT_EMOJI_RE = /([\p{Extended_Pictographic}\p{Emoji_Modifier}\p{Regional_Indicator}\u200d\ufe0f\u20e3]+)/gu;
+let bratEmojiFont;
+
+function getBratEmojiFont() {
+  if (bratEmojiFont === undefined) bratEmojiFont = BRAT_EMOJI_FONTS.find((f) => existsSync(f.file)) || null;
+  return bratEmojiFont;
+}
+
+function bratMarkup(text) {
+  const escaped = text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+  const emoji = getBratEmojiFont();
+  return emoji ? escaped.replace(BRAT_EMOJI_RE, `<span font_family="${emoji.family}">$1</span>`) : escaped;
+}
+
+// Pango trabaja en puntos: con "Fuente 10" el tamaño en píxeles es 10 * dpi / 72
+async function renderBratText(markup, px) {
+  const emoji = getBratEmojiFont();
+  const sharp = await getSharp();
+  return sharp({
+    text: {
+      text: markup,
+      font: `${BRAT_TEXT_FONT} 10`,
+      ...(emoji ? { fontfile: emoji.file } : {}),
+      dpi: Math.max(1, Math.round((px * 72) / 10)),
+      rgba: true,
+    },
+  }).png().toBuffer({ resolveWithObject: true });
+}
+
+async function measureBratWidth(markup, px) {
+  return (await renderBratText(markup, px)).info.width;
+}
+
+const BRAT_LINE_HEIGHT = 0.8;
+const BRAT_SPLIT_BELOW_PX = 72; // por debajo de esto, mejor partir una palabra larguísima que achicar todo
+
+// tokens: [{ text, w }] o '\n'. Devuelve líneas de tokens, o null si algo no entra.
+function wrapBratTokens(tokens, spaceW, maxW, splitLong) {
+  const lines = [];
+  let current = [];
+  let currentW = 0;
+  const push = (tok) => {
+    const nextW = current.length ? currentW + spaceW + tok.w : tok.w;
+    if (current.length && nextW > maxW) {
+      lines.push({ tokens: current, paragraphEnd: false });
+      current = [tok];
+      currentW = tok.w;
+    } else {
+      current.push(tok);
+      currentW = nextW;
+    }
+  };
+  for (const tok of tokens) {
+    if (tok === '\n') {
+      lines.push({ tokens: current, paragraphEnd: true });
+      current = [];
+      currentW = 0;
+      continue;
+    }
+    if (tok.w <= maxW) {
+      push(tok);
+      continue;
+    }
+    if (!splitLong) return null;
+    // Partir en trozos parecidos que entren en una línea cada uno
+    const chars = [...tok.text];
+    const parts = Math.ceil(tok.w / (maxW * 0.95));
+    const per = Math.ceil(chars.length / parts);
+    for (let i = 0; i < chars.length; i += per) {
+      const piece = chars.slice(i, i + per);
+      push({ text: piece.join(''), w: (tok.w * piece.length) / chars.length });
+    }
+  }
+  lines.push({ tokens: current, paragraphEnd: true });
+  return lines;
+}
+
+function bratLineMarkup(lineTokens, spaceW, box, justify) {
+  const parts = lineTokens.map((tok) => bratMarkup(tok.text));
+  if (!justify || lineTokens.length < 2) return parts.join(' ');
+  const natural = lineTokens.reduce((sum, tok) => sum + tok.w, 0) + spaceW * (lineTokens.length - 1);
+  const extraPx = Math.max(0, (box - natural) / (lineTokens.length - 1));
+  // letter_spacing se mide en píxeles × 1024 (no depende del dpi)
+  return parts.join(`<span letter_spacing="${Math.floor(extraPx * 1024)}"> </span>`);
+}
+
+// Sticker estilo "brat": fondo blanco, texto negro, letra condensada lo más grande posible,
+// líneas justificadas (menos la última de cada párrafo y las de una sola palabra), arriba a la izquierda.
+async function buildBratSticker(rawText) {
+  const text = rawText.replace(/\r/g, '').replace(/[ \t]+/g, ' ').replace(/ ?\n ?/g, '\n').replace(/\n{2,}/g, '\n').trim().slice(0, BRAT_MAX_CHARS);
+  // Los saltos de línea que escribe la persona se respetan
+  const words = text.split(/( |\n)/).filter((t) => t && t !== ' ');
+  if (!words.some((w) => w !== '\n')) throw new Error('BRAT_EMPTY');
+
+  const box = BRAT_SIZE - BRAT_PADDING * 2;
+  const wrapLH = (m) => `<span line_height="${BRAT_LINE_HEIGHT}">${m}</span>`;
+  const unique = [...new Set(words.filter((w) => w !== '\n'))];
+  const refWidths = new Map(await Promise.all(unique.map(async (w) => [w, await measureBratWidth(bratMarkup(w), BRAT_REF_PX)])));
+  const refSpace = (await measureBratWidth('a a', BRAT_REF_PX)) - (await measureBratWidth('aa', BRAT_REF_PX));
+  const one = await renderBratText(wrapLH('Ág'), BRAT_REF_PX);
+  const two = await renderBratText(wrapLH('Ág\nÁg'), BRAT_REF_PX);
+  const refLine = two.info.height - one.info.height; // avance de línea
+  const refFirst = one.info.height;
+
+  let chosen = null;
+  for (const splitLong of [false, true]) {
+    for (let px = BRAT_MAX_FONT_PX; px >= (splitLong ? BRAT_MIN_FONT_PX : BRAT_SPLIT_BELOW_PX); px -= 2) {
+      const k = px / BRAT_REF_PX;
+      const tokens = words.map((w) => (w === '\n' ? '\n' : { text: w, w: refWidths.get(w) * k }));
+      const lines = wrapBratTokens(tokens, refSpace * k, box, splitLong);
+      if (!lines) continue;
+      const height = (refFirst + refLine * (lines.length - 1)) * k;
+      if (height <= box) {
+        chosen = { px, lines, space: refSpace * k };
+        break;
+      }
+    }
+    if (chosen) break;
+  }
+  if (!chosen) throw new Error('BRAT_TOO_LONG');
+
+  const { px, lines, space } = chosen;
+  // Sin justificar: la última línea de cada párrafo y las de una sola palabra
+  const markup = lines
+    .map((line) => bratLineMarkup(line.tokens, space, box, !line.paragraphEnd))
+    .join('\n');
+
+  const rendered = await renderBratText(wrapLH(markup), px);
+  const sharp = await getSharp();
+  let input = rendered.data;
+  if (rendered.info.width > box || rendered.info.height > box) {
+    input = await sharp(input).resize(box, box, { fit: 'inside' }).png().toBuffer();
+  }
+  const webp = await sharp({
+    create: { width: BRAT_SIZE, height: BRAT_SIZE, channels: 4, background: { r: 255, g: 255, b: 255, alpha: 1 } },
+  })
+    .composite([{ input, left: BRAT_PADDING, top: BRAT_PADDING }])
+    .webp({ quality: 90, effort: 4 })
+    .toBuffer();
+  return { buffer: webp, width: BRAT_SIZE, height: BRAT_SIZE, fontPx: px, lines: lines.length };
+}
+
 // ---------- Recorte de stickers (/r1–/r5) y quitar bordes (/borde) con sharp ----------
 const STICKER_BOX_SAMPLE_FRAMES = 30;
 const STICKER_ALPHA_EMPTY = 15;
@@ -4716,6 +4905,68 @@ async function handleStickerEditJob(msg, commandName, commandSpec, media, mode, 
   }
 }
 
+// /brat texto: sticker estático con el texto en negro sobre fondo blanco
+async function handleBratJob(msg, commandName, bratText, ackPromise = null) {
+  const startedAt = Date.now();
+  await refreshExternalConfig();
+  const sock = await waitForActiveSock();
+  if (!sock) {
+    logLine('WARN', `[DESCARTADO] Sin conexión activa para ${commandName}`);
+    return;
+  }
+
+  const jid = msg.key.remoteJid;
+  if (!ackPromise) {
+    await markMessageReadIfPrivate(sock, msg);
+  }
+
+  if (!bratText) {
+    await sendQueue.enqueue(() => sendHumanTextReply(
+      sock,
+      jid,
+      msg,
+      `Escribe el texto después del comando, por ejemplo:\n*${commandName} hola a todos*\n\nTambién puedes responder a un mensaje con *${commandName}* para usar su texto.`
+    ));
+    return;
+  }
+
+  const delayPromise = sleep(randomBetween(
+    CONFIG.minReplyDelayMs,
+    CONFIG.minReplyDelayMs + CONFIG.extraRandomDelayMs
+  ));
+
+  try {
+    const result = await buildBratSticker(bratText);
+    const tagged = await addStickerExif(result.buffer, CONFIG.packName, CONFIG.authorName);
+
+    await waitAfterAck(ackPromise, delayPromise);
+    const sendSock = (await waitForActiveSock()) || sock;
+    await sendQueue.enqueue(() => sendPlainSticker(sendSock, jid, msg, {
+      webpBuffer: tagged,
+      isAnimated: false,
+      width: result.width,
+      height: result.height,
+    }));
+
+    logLine(
+      'INFO',
+      `[OK] [${jobTag(msg)}] ${commandName} -> ${jid} | ${[...bratText].length} caracteres · ${result.lines} línea(s) · letra ${result.fontPx}px | ${(tagged.length / 1024).toFixed(0)} KB | ${formatJobTiming(msg, startedAt)}`
+    );
+  } catch (err) {
+    const message = err?.message || String(err);
+    const userMsg = message === 'BRAT_TOO_LONG'
+      ? 'Ese texto es demasiado largo para que se lea en un sticker. Prueba con menos palabras.'
+      : 'No pude crear el sticker de texto. Intenta de nuevo.';
+    logLine('ERR', `[BRAT ERROR] [${jobTag(msg)}] ${commandName}:`, err?.stack || message);
+    await waitAfterAck(ackPromise, delayPromise);
+    const replySock = activeSock || sock;
+    await sendQueue.enqueue(async () => {
+      const sent = await replySock.sendMessage(jid, { text: userMsg }, { quoted: msg }).catch(() => null);
+      trackSentMessageId(sent?.key?.id);
+    });
+  }
+}
+
 let activeSock = null;
 let isSocketOpen = false;
 let isStarting = false;
@@ -4941,7 +5192,7 @@ async function startBot() {
         clearPairingCodeFile();
         logLine(
           'INFO',
-          `[CONECTADO] Bot activo (${CONFIG.botNumber}) | Privado: ${CONFIG.privateOnlyOwnerAndSelf ? 'solo dueño+propio' : 'todos'} | Grupos: ${CONFIG.respondInGroupsOnlySelf ? `por permiso (|permiso-on) · ${dynamicAllowedGroups.size + CONFIG.allowedGroupJids.length} habilitado(s) · ACK ${CONFIG.groupAckMode} · cooldown ${Math.round(CONFIG.groupUserCooldownMs / 1000)}s` : 'desactivado'} | Tope/min: ${CONFIG.maxStickersPerMinutePerUser || '∞'} por usuario · ${CONFIG.maxStickersPerMinuteGlobal || '∞'} total | Prefijos: ${CONFIG.commandPrefixes.join(' ')} | Comandos: /s1..7, /largo[1..7], /medio[1..7], /nitido[1..7], /loop[1..7], /fijo[1..7], /tktk, /dl, /descargar, /r1..5, /borde, /borderon, /borderoff, -border, -border2, /id, /help`
+          `[CONECTADO] Bot activo (${CONFIG.botNumber}) | Privado: ${CONFIG.privateOnlyOwnerAndSelf ? 'solo dueño+propio' : 'todos'} | Grupos: ${CONFIG.respondInGroupsOnlySelf ? `por permiso (|permiso-on) · ${dynamicAllowedGroups.size + CONFIG.allowedGroupJids.length} habilitado(s) · ACK ${CONFIG.groupAckMode} · cooldown ${Math.round(CONFIG.groupUserCooldownMs / 1000)}s` : 'desactivado'} | Tope/min: ${CONFIG.maxStickersPerMinutePerUser || '∞'} por usuario · ${CONFIG.maxStickersPerMinuteGlobal || '∞'} total | Prefijos: ${CONFIG.commandPrefixes.join(' ')} | Comandos: /s1..7, /largo[1..7], /medio[1..7], /nitido[1..7], /loop[1..7], /fijo[1..7], /tktk, /dl, /descargar, /r1..5, /brat, /borde, /borderon, /borderoff, -border, -border2, /id, /menu (/help, .menu)`
         );
       }
 
@@ -5096,7 +5347,7 @@ async function startBot() {
         }
 
         // Anti-ban: tope de cola (la cuenta propia queda exenta)
-        const isLightCommand = ['/id', '/gid', '/help', '/ayuda'].includes(firstToken);
+        const isLightCommand = ['/id', '/gid', ...HELP_COMMANDS].includes(firstToken);
         // El tope cuenta lo pendiente de las dos colas (stickers y /dl)
         const pendingHeavy = processingQueue.pendingCount + downloadQueue.pendingCount;
         if (
@@ -5134,13 +5385,33 @@ async function startBot() {
           continue;
         }
 
-        if (firstToken === '/help' || firstToken === '/ayuda') {
+        if (HELP_COMMANDS.includes(firstToken)) {
           ackQueue.enqueue(async () => {
             const active = await waitForActiveSock();
             if (!active) return;
             await markMessageReadIfPrivate(active, msg);
             await sendHumanTextReply(active, jid, msg, buildHelpText({ isSelf: msg.key.fromMe === true }));
           });
+          continue;
+        }
+
+        if (firstToken === '/brat') {
+          // El texto va después del comando (se respetan los saltos de línea);
+          // si no hay, se usa el texto del mensaje al que responde
+          let bratText = text.trim().replace(/^\S+\s*/, '');
+          if (!bratText) {
+            const quoted = getQuotedContext(content);
+            bratText = (extractCommandText(quoted?.quotedMessage) || '').trim();
+          }
+          const queuePosBrat = processingQueue.activeCount + processingQueue.pendingCount + 1;
+          const ackPromise = bratText
+            ? scheduleAckReply(msg, buildAckText(displayFirstToken, null, 'brat', null, queuePosBrat))
+            : null;
+          logLine(
+            'INFO',
+            `[COLA] [${jobTag(msg)}] ${displayFirstToken} (${[...bratText].length} caracteres) de ${jid}${msg.key.fromMe ? ' (propio)' : ''} (posición: ${queuePosBrat})`
+          );
+          processingQueue.enqueue(() => handleBratJob(msg, displayFirstToken, bratText, ackPromise));
           continue;
         }
 
