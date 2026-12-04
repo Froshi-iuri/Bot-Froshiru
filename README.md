@@ -1,8 +1,8 @@
 # Bot Froshiru · Stickers con audio para WhatsApp
 
-Bot de WhatsApp que convierte videos en **stickers con audio**, recorta stickers, quita bordes blancos y descarga videos de redes sociales.
+Bot de WhatsApp que convierte videos en **stickers con audio**, recorta stickers, quita bordes blancos y franjas negras, y descarga videos de redes sociales.
 
-> ⚠️ Usa una cuenta de WhatsApp **secundaria** para el bot. Los bots no son oficiales y WhatsApp puede suspender la cuenta si detecta spam. El bot trae frenos anti-spam, pero el riesgo nunca es cero.
+> ⚠️ Usa una cuenta de WhatsApp **secundaria** para el bot (por ejemplo, una SIM prepago solo para él), no tu número personal. Los bots no son oficiales y WhatsApp puede suspender la cuenta si detecta spam. El bot trae frenos anti-spam, pero el riesgo nunca es cero: si hay un ban, así no pierdes tu cuenta principal.
 
 ---
 
@@ -85,6 +85,8 @@ SELF_LIDS=
 | `BOT_NUMBER` | Número de la cuenta de WhatsApp que será el bot. **Obligatorio.** |
 | `OWNER_NUMBER` | Tu número personal (dueño). Queda exento de los límites anti-spam. |
 | `OWNER_LIDS` / `SELF_LIDS` | Opcionales. Déjalos vacíos si no sabes qué son. |
+| `BOT_LOCK_PORT` | Opcional. Puerto local que impide abrir dos copias del bot (por defecto 47391). |
+| `BAILEYS_LOG_LEVEL` | Opcional. Detalle de `baileys-debug.log`: `debug` (por defecto), `info`, `warn` o `error`. Con `warn` el archivo casi no crece. |
 
 Los números van con **código de país y solo dígitos**: sin `+`, espacios ni guiones.
 
@@ -105,51 +107,133 @@ La sesión se guarda en la carpeta `auth_session/` y no tendrás que repetirlo. 
 
 > Si algún día la sesión se daña o cierras sesión desde el teléfono, borra la carpeta `auth_session/` y vuelve a ejecutar `npm start` para vincular de nuevo.
 
+Cuidados con la sesión:
+
+- **Nunca compartas `auth_session/`.** Quien tenga esa carpeta controla la cuenta de WhatsApp del bot.
+- **No vuelvas a vincular seguido.** Vincular muchas veces es una de las cosas que más llaman la atención de WhatsApp. Borra `auth_session/` solo si de verdad cerraste sesión.
+- **Nunca abras dos copias del bot** con la misma sesión (por ejemplo en dos PCs): se desconectan entre sí.
+- **Para pasar el bot a otra PC**, apágalo y copia la carpeta `auth_session/` (y tu `.env`). Así no hace falta vincular de nuevo.
+
 ---
 
-## 5. Cómo se usa
+## 5. Comandos
 
-Escribe los comandos en el chat. Funcionan con cualquiera de los prefijos `/`, `|`, `#` o `!` (por ejemplo `/s1` o `!s1`). Con `/help` el bot muestra la lista.
+Escribe los comandos en el chat. Funcionan con cualquiera de los prefijos `/`, `|`, `#` o `!` (por ejemplo `/s1` o `!s1`). Con `/help` (o `/ayuda`) el bot muestra la lista.
+
+### Cómo pedir un sticker
+
+- Envía un **video** (o GIF) con el comando escrito en la descripción, **o**
+- **Responde** a un video con el comando, **o**
+- Envía una **imagen** con el comando **respondiendo a un audio**, nota de voz o video (la imagen queda de fondo y suena ese audio).
+
+El sticker sale con el sonido del video. WhatsApp limita cada sticker a 1 MB, así que el bot ajusta solo la resolución, los fps y la calidad para que entre.
+
+### Encuadre (el número al final del comando)
+
+| Número | Encuadre |
+|---|---|
+| **1** (o sin número) | Cuadrado, recorta el centro |
+| **2** | Completo, sin recortar (agrega espacio transparente) |
+| **3** | Cuadrado, recorta medio-arriba |
+| **4** | Cuadrado, recorta arriba |
+| **5** | Cuadrado, recorta medio-abajo |
+| **6** | Cuadrado, recorta abajo |
+| **7** | Vertical 4:5 (recorta el centro a 4:5 y lo deja dentro del sticker) |
+
+Ejemplos: `/s2` usa el video completo; `/largo4` recorta la parte de arriba; `/s7` deja el video vertical.
 
 ### Stickers con audio
 
-Envía un **video con audio** escribiendo el comando en la descripción, o **responde** a un video con el comando. También puedes enviar una **imagen** con el comando respondiendo a un audio.
+| Comando | Para qué | Ejemplo |
+|---|---|---|
+| `/s1` … `/s7` | Clips cortos. Prioriza la fluidez (muchos fps) | `/s1` |
+| `/largo`, `/largo1` … `/largo7` | Videos largos, fluido (menos resolución, más fps) | `/largo2` |
+| `/medio`, `/medio1` … `/medio7` | Videos largos, punto medio entre fluidez y nitidez | `/medio` |
+| `/nitido`, `/nitido1` … `/nitido7` | Videos largos, prioriza la nitidez (también vale `/nítido`) | `/nitido7` |
+| `/loop`, `/loop1` … `/loop7` | Repite un trozo corto del video mientras suena el audio completo | ver abajo |
+| `/fijo`, `/fijo1` … `/fijo7` | Imagen fija + audio completo (ideal para canciones largas) | ver abajo |
 
-| Comando | Qué hace |
-|---|---|
-| `/s1` … `/s6` | Sticker animado rápido y fluido |
-| `/largo`, `/medio`, `/nitido` | Para videos largos (siempre bajo 1 MB) |
-| `/loop` | Bucle corto del video + el audio completo (ej: `/loop 10 0:45`) |
-| `/fijo` | Imagen fija + audio largo. Una imagen sola con `/fijo` queda guardada como portada |
+**`/loop` (bucle):** `/loop [segundos] [inicio]`. Los segundos van de 2 a 20 (por defecto 8) y el inicio se escribe como `minutos:segundos`.
+- `/loop` → bucle de 8 s desde el inicio.
+- `/loop 10` → bucle de 10 s.
+- `/loop 10 0:45` → bucle de 10 s que empieza en el segundo 45.
+- `/loop3 5 1:20` → lo mismo con el encuadre 3.
 
-El número indica el encuadre: **1** centro · **2** completo sin recortar · **3** medio-arriba · **4** arriba · **5** medio-abajo · **6** abajo. Por ejemplo, `/s2` usa el video completo.
+**`/fijo` (imagen fija):**
+- Responde a un **video con música** con `/fijo` → sticker quieto con todo el audio.
+- Envía una **imagen** con `/fijo` respondiendo a un **audio** → esa imagen con ese audio.
+- Envía una **imagen sola** con `/fijo` → queda guardada como **tu portada**. Después responde a cualquier audio con `/fijo` (o a un video con `/fijo portada`) para usarla.
+- `/fijo borrar` → borra tu portada guardada.
+
+### Opciones que se agregan al comando
+
+Se escriben pegadas al comando con un guion y se pueden combinar en cualquier orden (`/s1-border-tk0`).
+
+| Opción | Qué hace | Ejemplo |
+|---|---|---|
+| `-border` | Quita las franjas negras de arriba/abajo o de los lados | `/s1-border`, `/loop2-border 10` |
+| `-border2` | Modo agresivo: las quita aunque tengan encima la marca de agua de TikTok o texto | `/largo-border2` |
+| `-tk0` | Deja la pantalla final de TikTok (por defecto el bot la corta sola) | `/s1-tk0` |
+
+`-border`, `-border2` y `-tk0` funcionan con `/s`, `/largo`, `/medio`, `/nitido`, `/fijo` y `/loop`.
 
 ### TikTok y descargas
 
-| Comando | Qué hace |
-|---|---|
-| `/tktk enlace` | Convierte un TikTok en sticker con audio |
-| `/dl enlace` | Descarga el video en buena calidad (TikTok, X, YouTube, Instagram, Facebook, Reddit, Pinterest) |
+| Comando | Qué hace | Ejemplo |
+|---|---|---|
+| `/tktk enlace` | Convierte un TikTok en sticker con audio (hasta 720p de origen) | `/tktk https://vm.tiktok.com/...` |
+| `/tktk1` … `/tktk7 enlace` | Igual, con el encuadre elegido | `/tktk2 https://...` |
+| `/tktk enlace estilo` | Estilo: `largo` (por defecto), `medio`, `nitido`, `fijo` o `loop` | `/tktk https://... nitido` |
+| `/tktk enlace loop 6 0:10` | Bucle de 6 s desde el segundo 10 | |
+| `/dl enlace` (o `/descargar`) | Descarga el video (hasta 1080p) de TikTok, X/Twitter, YouTube, Instagram, Facebook, Reddit o Pinterest | `/dl https://x.com/...` |
 
-También puedes responder a un mensaje que tenga el enlace escribiendo solo `/tktk` o `/dl`.
+En los dos casos puedes **responder** a un mensaje que tenga el enlace escribiendo solo `/tktk` o `/dl`.
 
 ### Recorte y bordes
 
 | Comando | Qué hace |
 |---|---|
-| `/r1` … `/r5` | Recorte cuadrado de una imagen, video, GIF o **sticker** (responde al sticker) |
-| `/borde` | Quita los bordes blancos de un sticker o imagen y lo devuelve como sticker |
+| `/r1` … `/r5` | Recorte cuadrado de una imagen, video, GIF o **sticker** (responde al sticker): 1 centro · 2 medio-arriba · 3 arriba · 4 medio-abajo · 5 abajo |
+| `/borde` (o `/sinborde`) | Quita los bordes blancos o transparentes de un sticker o imagen y lo devuelve como sticker |
 
 ### Utilidad
 
 | Comando | Qué hace |
 |---|---|
-| `/help` | Lista de comandos |
-| `/id` | Muestra el ID del chat o grupo |
+| `/help` o `/ayuda` | Lista de comandos |
+| `/id` | Muestra el ID del chat o grupo. Escrito por privado desde tu número, muestra tu propio ID (útil para `OWNER_LIDS`) |
+
+### Comandos del dueño
+
+Solo funcionan si los escribe la **cuenta del bot** (o el dueño, donde se indica):
+
+| Comando | Quién | Qué hace |
+|---|---|---|
+| `\|permiso-on` | Cuenta del bot | Activa el bot en ese grupo para todos los miembros |
+| `\|permiso-off` | Cuenta del bot | Lo desactiva en ese grupo |
+| `/borderoff` | Dueño o cuenta del bot | Quita las franjas negras **siempre** en ese chat (como si todos usaran `-border`) |
+| `/borderon` | Dueño o cuenta del bot | Vuelve a dejarlas en ese chat |
+
+### Que el sticker no pierda el sonido
+
+WhatsApp guarda el audio de los stickers aparte y puede borrarlo con el tiempo. Para conservarlo:
+
+- **Reproduce** el sticker (tócalo) antes de guardarlo.
+- Guárdalo en **favoritos (⭐)**. WhatsApp borra el audio de los stickers que no están en favoritos, en un paquete ni entre los recientes.
 
 ---
 
-## 6. Usar el bot en grupos
+## 6. Quién puede usar el bot
+
+### En chats privados
+
+Por defecto **cualquier persona** que le escriba al número del bot por privado puede pedirle stickers (con los frenos anti-spam de la sección 7). Si quieres que solo lo usen el dueño y la propia cuenta del bot, cambia en `bot.config.js`:
+
+```js
+privateOnlyOwnerAndSelf: true,
+```
+
+### En grupos
 
 - **La cuenta del bot** puede usarlo en **cualquier grupo**, siempre.
 - **Los demás miembros** solo pueden usarlo en los grupos que actives:
@@ -208,10 +292,18 @@ Si Instagram o YouTube piden iniciar sesión para algún video, exporta las cook
 | `index.js` | Sí | Código del bot |
 | `bot.config.js` | Sí | Configuración editable |
 | `.env.example` | Sí | Plantilla de datos privados |
+| `package.json` / `package-lock.json` | Sí | Librerías y sus versiones exactas |
 | `.env` | **No** | Tus números |
 | `auth_session/` | **No** | Sesión de WhatsApp (quien la tenga controla la cuenta) |
-| `allowed_groups.json` | **No** | Grupos activados |
+| `cookies.txt` | **No** | Cookies opcionales para `/dl` |
+| `allowed_groups.json` | **No** | Grupos activados con `\|permiso-on` |
+| `black_bars_chats.json` | **No** | Chats con `/borderoff` |
+| `static_covers/` | **No** | Portadas guardadas con `/fijo` |
+| `tmp_jobs/` | **No** | Archivos temporales de cada pedido |
 | `bot.log` | **No** | Registro de actividad (últimas 24 h) |
+| `baileys-debug.log` | **No** | Detalle interno de la conexión, para diagnosticar (máximo 2 archivos de 20 MB) |
+
+Los archivos que no se suben los crea el bot solo al usarse. Si compartes la carpeta del bot con alguien (por ejemplo en un zip), **quita antes** `.env`, `auth_session/`, `cookies.txt` y los respaldos.
 
 ---
 
@@ -226,7 +318,10 @@ Si Instagram o YouTube piden iniciar sesión para algún video, exporta las cook
 | `[YA ABIERTO] Ya hay otra copia del bot corriendo` | El bot ya está abierto en otra ventana o en segundo plano. Ciérralo antes de abrir otro: dos copias con la misma sesión se desconectan entre sí (error 440 "conflict"). |
 | `Código: 440 (Stream Errored (conflict))` | Hay dos copias del bot abiertas, o la misma sesión está en otro programa. Deja solo una. |
 | `Código: 503` o `stream errored out` de vez en cuando | Caídas normales del lado de WhatsApp; el bot se reconecta solo. |
-| El bot no responde en un grupo | Escribe `|permiso-on` en ese grupo desde la cuenta del bot. |
+| `npm warn allow-scripts ... elaina-baileys ... protobufjs` al instalar | Es normal en npm 11: avisa que no corrió dos scripts que solo hacen comprobaciones. El bot funciona igual. |
+| El bot no responde en un grupo | Escribe `\|permiso-on` en ese grupo desde la cuenta del bot. |
+| El bot no responde en privado a otras personas | Revisa que `privateOnlyOwnerAndSelf` esté en `false` en `bot.config.js`. |
+| El sticker guardado perdió el sonido | Guárdalo en favoritos (⭐) y reprodúcelo antes de guardarlo (ver sección 5). |
 | Para ver qué pasó con un pedido | Abre `bot.log`: cada pedido tiene una etiqueta `[xxxxxx]` que une su entrada en `[COLA]` con su resultado `[OK]`, `[SIN RESULTADO]` o el error, además del tiempo que tardó. |
 
 ---
