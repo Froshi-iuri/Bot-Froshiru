@@ -184,6 +184,13 @@ export default {
 
     // Intentos extra si incluso la última fila se pasó del límite
     rescuePasses: 3,
+
+    // Cada cuántos segundos el sticker animado lleva un frame completo (0 = nunca).
+    // Sin esto, casi todos los frames son "parches" del anterior y, si WhatsApp se salta uno,
+    // el sticker se ve roto en bloques hasta el final. Cuesta poco: +0-20 % de peso a igual calidad.
+    keyframeSeconds: 1,
+    // Tope de tramos: en videos largos el frame completo se espacia más (máx. 40 por sticker)
+    maxKeyframeSegments: 40,
   },
 
   performance: {

@@ -163,6 +163,8 @@ const DEFAULT_WEBP_TUNING = {
   maxScale: 512,
   upscaleMinQuality: 75,
   rescuePasses: 3,
+  keyframeSeconds: 1,
+  maxKeyframeSegments: 40,
 };
 
 const DEFAULT_PROFILES = {
@@ -395,6 +397,8 @@ function applyExternalSettings(raw) {
     maxScale: Math.round(pickNumber(tuning.maxScale, DEFAULT_WEBP_TUNING.maxScale, 64, 512) / 16) * 16,
     upscaleMinQuality: Math.round(pickNumber(tuning.upscaleMinQuality, DEFAULT_WEBP_TUNING.upscaleMinQuality, 1, 100)),
     rescuePasses: Math.round(pickNumber(tuning.rescuePasses, DEFAULT_WEBP_TUNING.rescuePasses, 0, 10)),
+    keyframeSeconds: pickNumber(tuning.keyframeSeconds, DEFAULT_WEBP_TUNING.keyframeSeconds, 0, 60),
+    maxKeyframeSegments: Math.round(pickNumber(tuning.maxKeyframeSegments, DEFAULT_WEBP_TUNING.maxKeyframeSegments, 2, 200)),
   };
 
   PROFILES = {
@@ -2807,6 +2811,66 @@ async function readSavedStaticCover(ownerKey) {
   }
 }
 
+// libwebp_anim guarda casi todos los frames como parches de lo que cambió, que dependen del frame anterior.
+// Si WhatsApp se salta un frame al reproducir, los parches quedan desfasados y el sticker se ve "roto"
+// en bloques. Por eso se codifica por tramos: cada tramo empieza con un frame completo, así un error
+// dura como mucho un tramo (keyframeSeconds). Medido: +0-20 % de peso a la misma calidad.
+function planKeyframeSegments(durationSec, fps) {
+  const every = WEBP_TUNING.keyframeSeconds;
+  const fpsNum = Number(fps);
+  if (!(every > 0) || !(fpsNum > 0) || !(durationSec > 0)) return { segments: 1, perSegment: Infinity };
+  // Se calcula por lo bajo: si sobran frames, entran en el último tramo (que no tiene fin)
+  const totalFrames = Math.max(1, Math.floor(durationSec * fpsNum));
+  const perSegment = Math.max(2, Math.round(every * fpsNum), Math.ceil(totalFrames / WEBP_TUNING.maxKeyframeSegments));
+  return { segments: Math.max(1, Math.ceil(totalFrames / perSegment)), perSegment };
+}
+
+// Una sola lectura del video: split reparte los frames y cada tramo se codifica en paralelo.
+// Después se unen los frames de todos los tramos en un solo WebP animado.
+async function encodeAnimatedWebpWithKeyframes({ inputArgs, vf, encodeArgs, outputPath, durationSec, fps }) {
+  const { segments, perSegment } = planKeyframeSegments(durationSec, fps);
+  if (segments <= 1) {
+    await runFfmpeg(['-y', ...inputArgs, '-vf', vf, ...encodeArgs, outputPath]);
+    return;
+  }
+
+  const parts = Array.from({ length: segments }, (_, i) => `${outputPath}.k${i}.webp`);
+  const graph = [`[0:v]${vf},split=${segments}${parts.map((_, i) => `[s${i}]`).join('')}`];
+  parts.forEach((_, i) => {
+    const from = i * perSegment;
+    // La coma escapada (\\,) evita que FFmpeg la tome como separador de filtros
+    const sel = i === segments - 1 ? `gte(n\\,${from})` : `between(n\\,${from}\\,${from + perSegment - 1})`;
+    graph.push(`[s${i}]select=${sel}[o${i}]`);
+  });
+
+  try {
+    await runFfmpeg([
+      '-y',
+      ...inputArgs,
+      '-filter_complex', graph.join(';'),
+      ...parts.flatMap((part, i) => ['-map', `[o${i}]`, ...encodeArgs, part]),
+    ]);
+
+    let base = null;
+    const frames = [];
+    for (const part of parts) {
+      const img = new Webp.Image();
+      try {
+        await img.load(part);
+      } catch {
+        continue; // tramo vacío (el video era un poco más corto de lo calculado)
+      }
+      if (!img.hasAnim || !img.anim.frames.length) continue;
+      base ??= img;
+      frames.push(...img.anim.frames);
+    }
+    if (!base) throw new Error('ningún tramo produjo frames');
+    await fs.writeFile(outputPath, await base.save(null, { frames }));
+  } finally {
+    await Promise.all(parts.map((part) => fs.rm(part, { force: true })));
+  }
+}
+
 async function convertVideoToAnimatedWebp(inputPath, outputPath, commandSpec) {
   const [mediaDuration, sourceFps] = await Promise.all([
     getMediaDuration(inputPath),
@@ -2870,20 +2934,26 @@ async function convertVideoToAnimatedWebp(inputPath, outputPath, commandSpec) {
     passes += 1;
     const passStartedAt = Date.now();
 
-    await runFfmpeg([
-      '-y',
-      ...(isLoop && clipStart > 0 ? ['-ss', String(clipStart)] : []),
-      '-i', inputPath,
-      ...(isLoop ? ['-t', String(clipDuration)] : endAt ? ['-t', endAt.toFixed(3)] : []),
-      '-vf', vf,
-      '-c:v', 'libwebp_anim',
-      '-loop', '0',
-      '-an',
-      '-fps_mode', 'passthrough',
-      '-compression_level', String(compressionLevel),
-      '-q:v', String(quality),
+    // -t va antes de -i (opción de entrada) para que valga para la salida de cada tramo
+    await encodeAnimatedWebpWithKeyframes({
+      inputArgs: [
+        ...(isLoop && clipStart > 0 ? ['-ss', String(clipStart)] : []),
+        ...(isLoop ? ['-t', String(clipDuration)] : endAt ? ['-t', endAt.toFixed(3)] : []),
+        '-i', inputPath,
+      ],
+      vf,
+      encodeArgs: [
+        '-c:v', 'libwebp_anim',
+        '-loop', '0',
+        '-an',
+        '-fps_mode', 'passthrough',
+        '-compression_level', String(compressionLevel),
+        '-q:v', String(quality),
+      ],
       outputPath,
-    ]);
+      durationSec: clipDuration,
+      fps: cleanFps,
+    });
 
     const buffer = await fs.readFile(outputPath);
     passDetails.push(
