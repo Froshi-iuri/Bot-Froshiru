@@ -60,6 +60,8 @@ El repositorio solo contiene el código del bot (MIT). Las librerías se descarg
 | FFmpeg (programa externo) | LGPL-2.1+ o GPL según cómo se compiló | Conversión de video y audio |
 | yt-dlp (programa externo) | Unlicense | Descargas de `/dl` y `/tktk` |
 | Piper / `piper-tts` (externo, opcional) | GPL-3.0-or-later (incluye espeak-ng, GPL-3.0) | Voces de los stickers con voz |
+| `kokoro-onnx` (externo, opcional) | MIT; usa `phonemizer-fork` (GPL-3.0) y espeak-ng | Voces más naturales (Dora, Alex, Santa) |
+| Modelo Kokoro-82M (externo, opcional) | Apache-2.0 | Voces de Kokoro |
 | Modelos de voz (externos, opcionales) | Varias; ver [tts/LEEME.md](tts/LEEME.md) | Voces |
 | Noto Color Emoji (la descarga el bot) | SIL Open Font License 1.1 | Emojis de `/brat`; no está en el repositorio |
 | Fuentes Arial Narrow y Segoe UI Emoji | Licencia del sistema operativo | `/brat` las usa desde Windows (Segoe solo si falta Noto); **no se distribuyen** |

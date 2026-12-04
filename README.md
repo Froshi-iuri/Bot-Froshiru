@@ -204,7 +204,7 @@ Se escriben pegadas al comando con un guion y se pueden combinar en cualquier or
 
 ### Sticker de texto con voz 🧪 (experimental)
 
-> **Función experimental:** puede fallar, tardar más o pronunciar mal algunas palabras. Necesita instalar Piper aparte: sigue [tts/LEEME.md](tts/LEEME.md). Sin Piper, estos comandos solo avisan que la voz no está disponible.
+> **Función experimental:** puede fallar, tardar más o pronunciar mal algunas palabras. Necesita instalar las voces aparte: sigue [tts/LEEME.md](tts/LEEME.md). Si una voz no está instalada, su comando solo avisa que no está disponible.
 
 El mismo sticker de `/brat`, pero **con sonido**: una voz lee el texto (los emojis no se leen). La voz se genera en tu PC, sin servicios de internet.
 
@@ -214,8 +214,13 @@ El mismo sticker de `/brat`, pero **con sonido**: una voz lee el texto (los emoj
 | `/brat-mujer texto` | Mujer, español de México | `/brat-mujer buenos días` |
 | `/brat-es texto` | Hombre, español de España | `/brat-es vale, nos vemos` |
 | `/brat-robot texto` | Voz robótica (efecto sobre la voz de hombre) | `/brat-robot soy un robot` |
+| `/brat-dora texto` | Mujer, acento latino, más natural | `/brat-dora qué onda` |
+| `/brat-alex texto` | Hombre, acento latino, más natural | `/brat-alex nos vemos` |
+| `/brat-santa texto` | Otra voz de hombre, acento latino, más natural | `/brat-santa feliz navidad` |
 
-Igual que `/brat`, puedes responder a un mensaje con solo el comando para usar su texto. Se leen como máximo 300 caracteres.
+Las cuatro primeras usan Piper y salen en 1-3 s. Dora, Alex y Santa usan Kokoro: suenan más naturales pero tardan unos 5-8 s y leen como máximo 150 caracteres (las demás, 300).
+
+Igual que `/brat`, puedes responder a un mensaje con solo el comando para usar su texto.
 
 ### TikTok y descargas
 
@@ -342,8 +347,9 @@ Si Instagram o YouTube piden iniciar sesión para algún video, exporta las cook
 | `black_bars_chats.json` | **No** | Chats con `/borderoff` |
 | `static_covers/` | **No** | Portadas guardadas con `/fijo` |
 | `tmp_jobs/` | **No** | Archivos temporales de cada pedido |
-| `tts/piper_worker.py`, `tts/LEEME.md` | Sí | Proceso de voz e instrucciones (experimental) |
-| `tts/venv/`, `tts/voces/` | **No** | Piper y los modelos de voz; cada persona los instala |
+| `tts/voz_worker.py`, `tts/LEEME.md` | Sí | Proceso de voz e instrucciones (experimental) |
+| `tts/venv/`, `tts/voces/`, `tts/kokoro/` | **No** | Piper, Kokoro y los modelos de voz; cada persona los instala |
+| `fonts/` | **No** | Fuente de emojis de `/brat`; el bot la descarga sola |
 | `bot.log` | **No** | Registro de actividad (últimas 24 h) |
 | `baileys-debug.log` | **No** | Detalle interno de la conexión, para diagnosticar (máximo 2 archivos de 20 MB) |
 

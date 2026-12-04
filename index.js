@@ -96,14 +96,26 @@ const DEFAULT_CONFIG = {
   downloadMaxSendSizeMb: 60,
   downloadTimeoutMs: 120_000,
   downloadCookiesFile: './cookies.txt',
-  // Voz para /brat-voz y compañía (EXPERIMENTAL, con Piper; ver tts/LEEME.md)
+  // Voz para /brat-voz y compañía (EXPERIMENTAL, con Piper y Kokoro; ver tts/LEEME.md)
   ttsEnabled: true,
   ttsPython: '',
   ttsVoicesDir: './tts/voces',
-  ttsVoices: { hombre: 'es_MX-ald-medium', mujer: 'es_MX-claude-high', espana: 'es_ES-davefx-medium' },
+  // "piper:<modelo>" o "kokoro:<voz>"
+  ttsVoices: {
+    hombre: 'piper:es_MX-ald-medium',
+    mujer: 'piper:es_MX-claude-high',
+    espana: 'piper:es_ES-davefx-medium',
+    dora: 'kokoro:ef_dora',
+    alex: 'kokoro:em_alex',
+    santa: 'kokoro:em_santa',
+  },
   ttsMaxChars: 300,
+  kokoroModel: './tts/kokoro/kokoro-v1.0.int8.onnx',
+  kokoroVoicesFile: './tts/kokoro/voices-v1.0.bin',
+  kokoroLang: 'es-419',
+  kokoroMaxChars: 150,
   ttsIdleMinutes: 10,
-  ttsTimeoutMs: 30_000,
+  ttsTimeoutMs: 90_000,
   authDir: path.resolve('./auth_session'),
   tempRoot: path.resolve('./tmp_jobs'),
   staticCoversDir: path.resolve('./static_covers'),
@@ -295,6 +307,7 @@ function applyExternalSettings(raw) {
   const stickers = src.stickers && typeof src.stickers === 'object' ? src.stickers : {};
   const tts = src.tts && typeof src.tts === 'object' ? src.tts : {};
   const ttsVoices = tts.voices && typeof tts.voices === 'object' ? tts.voices : {};
+  const kokoro = tts.kokoro && typeof tts.kokoro === 'object' ? tts.kokoro : {};
   // Prioridad: .env > bot.config.js > vacío
   const listOr = (envList_, cfgList) => (envList_.length > 0 ? [...envList_] : pickStringArray(cfgList, []));
 
@@ -357,6 +370,10 @@ function applyExternalSettings(raw) {
       Object.entries(DEFAULT_CONFIG.ttsVoices).map(([key, fallback]) => [key, pickString(ttsVoices[key], fallback)])
     ),
     ttsMaxChars: Math.round(pickNumber(tts.maxChars, DEFAULT_CONFIG.ttsMaxChars, 10, 1000)),
+    kokoroModel: pickString(kokoro.model, DEFAULT_CONFIG.kokoroModel),
+    kokoroVoicesFile: pickString(kokoro.voicesFile, DEFAULT_CONFIG.kokoroVoicesFile),
+    kokoroLang: pickString(kokoro.lang, DEFAULT_CONFIG.kokoroLang),
+    kokoroMaxChars: Math.round(pickNumber(kokoro.maxChars, DEFAULT_CONFIG.kokoroMaxChars, 10, 1000)),
     ttsIdleMinutes: pickNumber(tts.idleMinutes, DEFAULT_CONFIG.ttsIdleMinutes, 1, 1440),
     ttsTimeoutMs: pickNumber(tts.timeoutMs, DEFAULT_CONFIG.ttsTimeoutMs, 5_000, 300_000),
   };
@@ -535,6 +552,7 @@ function buildHelpText({ isSelf = false } = {}) {
     '🗣️ *Sticker de texto con voz* 🧪 _experimental, puede fallar_',
     `▸ *${p}brat-voz tu texto* — lo lee una voz de hombre`,
     `▸ *${p}brat-mujer* · *${p}brat-es* (España) · *${p}brat-robot*`,
+    `▸ *${p}brat-dora* · *${p}brat-alex* · *${p}brat-santa* — más naturales, tardan más`,
     '',
     '📥 *Desde un enlace*',
     `▸ *${p}tktk enlace* — un TikTok convertido en sticker con sonido`,
@@ -4632,11 +4650,11 @@ async function buildBratSticker(rawText) {
   return { buffer: webp, width: BRAT_SIZE, height: BRAT_SIZE, fontPx: px, lines: lines.length };
 }
 
-// ---------- Voz con Piper para /brat-voz y compañía (EXPERIMENTAL) ----------
-// Un proceso de Python (tts/piper_worker.py) se abre al primer pedido, deja las voces cargadas
+// ---------- Voz para /brat-voz y compañía (EXPERIMENTAL; Piper y Kokoro) ----------
+// Un proceso de Python (tts/voz_worker.py) se abre al primer pedido, deja las voces cargadas
 // y se cierra tras CONFIG.ttsIdleMinutes sin pedidos. Instalación: tts/LEEME.md.
 const TTS_DIR = path.resolve('./tts');
-const PIPER_WORKER_SCRIPT = path.join(TTS_DIR, 'piper_worker.py');
+const VOICE_WORKER_SCRIPT = path.join(TTS_DIR, 'voz_worker.py');
 
 const BRAT_VOICE_COMMANDS = {
   '/brat-voz': { voice: 'hombre', label: 'voz de hombre' },
@@ -4644,17 +4662,21 @@ const BRAT_VOICE_COMMANDS = {
   '/brat-mujer': { voice: 'mujer', label: 'voz de mujer' },
   '/brat-es': { voice: 'espana', label: 'voz de España' },
   '/brat-robot': { voice: 'hombre', effect: 'robot', label: 'voz robot' },
+  // Kokoro: más naturales y con acento latino (es-419), pero tardan varios segundos más
+  '/brat-dora': { voice: 'dora', label: 'voz de Dora' },
+  '/brat-alex': { voice: 'alex', label: 'voz de Alex' },
+  '/brat-santa': { voice: 'santa', label: 'voz de Santa' },
 };
 
 // Efecto "robot" clásico: conserva la intensidad de cada frecuencia y borra la fase
 const ROBOT_VOICE_FILTER = "afftfilt=real='hypot(re,im)*sin(0)':imag='hypot(re,im)*cos(0)':win_size=512:overlap=0.75,volume=1.5";
 
-let piperProc = null;
-let piperStdoutBuf = '';
-let piperStderrTail = '';
-let piperNextId = 1;
-let piperIdleTimer = null;
-const piperPending = new Map();
+let voiceProc = null;
+let voiceStdoutBuf = '';
+let voiceStderrTail = '';
+let voiceNextId = 1;
+let voiceIdleTimer = null;
+const voicePending = new Map();
 
 function resolveTtsPython() {
   if (CONFIG.ttsPython) return path.resolve(CONFIG.ttsPython);
@@ -4663,19 +4685,19 @@ function resolveTtsPython() {
     : path.join(TTS_DIR, 'venv', 'bin', 'python');
 }
 
-function failPiperPending(err) {
-  for (const [id, pending] of piperPending) {
+function failVoicePending(err) {
+  for (const [id, pending] of voicePending) {
     clearTimeout(pending.timer);
     pending.reject(err);
-    piperPending.delete(id);
+    voicePending.delete(id);
   }
 }
 
-function startPiperWorker() {
+function startVoiceWorker() {
   const python = resolveTtsPython();
-  if (!existsSync(python) || !existsSync(PIPER_WORKER_SCRIPT)) throw new Error('TTS_NOT_INSTALLED');
+  if (!existsSync(python) || !existsSync(VOICE_WORKER_SCRIPT)) throw new Error('TTS_NOT_INSTALLED');
 
-  const proc = spawn(python, [PIPER_WORKER_SCRIPT], {
+  const proc = spawn(python, [VOICE_WORKER_SCRIPT], {
     stdio: ['pipe', 'pipe', 'pipe'],
     env: { ...process.env, PYTHONUTF8: '1', PYTHONIOENCODING: 'utf-8' },
     windowsHide: true,
@@ -4683,15 +4705,15 @@ function startPiperWorker() {
   try {
     os.setPriority(proc.pid, os.constants.priority.PRIORITY_BELOW_NORMAL);
   } catch {}
-  piperStdoutBuf = '';
-  piperStderrTail = '';
+  voiceStdoutBuf = '';
+  voiceStderrTail = '';
   proc.stdout.setEncoding('utf8');
   proc.stdout.on('data', (chunk) => {
-    piperStdoutBuf += chunk;
+    voiceStdoutBuf += chunk;
     let nl;
-    while ((nl = piperStdoutBuf.indexOf('\n')) >= 0) {
-      const line = piperStdoutBuf.slice(0, nl).trim();
-      piperStdoutBuf = piperStdoutBuf.slice(nl + 1);
+    while ((nl = voiceStdoutBuf.indexOf('\n')) >= 0) {
+      const line = voiceStdoutBuf.slice(0, nl).trim();
+      voiceStdoutBuf = voiceStdoutBuf.slice(nl + 1);
       if (!line) continue;
       let reply;
       try {
@@ -4699,9 +4721,9 @@ function startPiperWorker() {
       } catch {
         continue;
       }
-      const pending = piperPending.get(reply.id);
+      const pending = voicePending.get(reply.id);
       if (!pending) continue;
-      piperPending.delete(reply.id);
+      voicePending.delete(reply.id);
       clearTimeout(pending.timer);
       if (reply.ok) pending.resolve();
       else pending.reject(new Error(`TTS_FAILED: ${reply.error || 'sin detalle'}`));
@@ -4709,29 +4731,29 @@ function startPiperWorker() {
   });
   proc.stderr.setEncoding('utf8');
   proc.stderr.on('data', (chunk) => {
-    piperStderrTail = (piperStderrTail + chunk).slice(-2000);
+    voiceStderrTail = (voiceStderrTail + chunk).slice(-2000);
   });
   const onEnd = (reason) => {
-    if (piperProc === proc) piperProc = null;
-    if (piperPending.size) {
-      const detail = piperStderrTail.trim().split('\n').slice(-3).join(' | ');
+    if (voiceProc === proc) voiceProc = null;
+    if (voicePending.size) {
+      const detail = voiceStderrTail.trim().split('\n').slice(-3).join(' | ');
       logLine('ERR', `[VOZ] El proceso de voz terminó (${reason})${detail ? `: ${detail}` : ''}`);
-      failPiperPending(new Error('TTS_WORKER_EXIT'));
+      failVoicePending(new Error('TTS_WORKER_EXIT'));
     }
   };
   proc.on('exit', (code) => onEnd(`código ${code}`));
   proc.on('error', (err) => onEnd(err?.message || String(err)));
-  piperProc = proc;
-  logLine('INFO', '[VOZ] Proceso de voz iniciado (Piper)');
+  voiceProc = proc;
+  logLine('INFO', '[VOZ] Proceso de voz iniciado');
 }
 
-function stopPiperWorker() {
-  if (piperIdleTimer) {
-    clearTimeout(piperIdleTimer);
-    piperIdleTimer = null;
+function stopVoiceWorker() {
+  if (voiceIdleTimer) {
+    clearTimeout(voiceIdleTimer);
+    voiceIdleTimer = null;
   }
-  const proc = piperProc;
-  piperProc = null;
+  const proc = voiceProc;
+  voiceProc = null;
   if (!proc) return;
   try {
     proc.stdin.end(); // el proceso termina solo al ver el fin de la entrada
@@ -4743,40 +4765,64 @@ function stopPiperWorker() {
   }, 5_000).unref();
 }
 
-function schedulePiperIdleStop() {
-  if (piperIdleTimer) clearTimeout(piperIdleTimer);
-  piperIdleTimer = setTimeout(() => {
-    piperIdleTimer = null;
-    if (piperPending.size === 0 && piperProc) {
+function scheduleVoiceIdleStop() {
+  if (voiceIdleTimer) clearTimeout(voiceIdleTimer);
+  voiceIdleTimer = setTimeout(() => {
+    voiceIdleTimer = null;
+    if (voicePending.size === 0 && voiceProc) {
       logLine('INFO', '[VOZ] Proceso de voz cerrado por inactividad');
-      stopPiperWorker();
+      stopVoiceWorker();
     }
   }, CONFIG.ttsIdleMinutes * 60_000);
-  piperIdleTimer.unref();
+  voiceIdleTimer.unref();
+}
+
+// "piper:es_MX-ald-medium" o "kokoro:ef_dora" -> pedido para tts/voz_worker.py
+function buildVoiceRequest(voiceKey, text, outWavPath) {
+  const spec = String(CONFIG.ttsVoices[voiceKey] || '');
+  const sep = spec.indexOf(':');
+  const engine = sep > 0 ? spec.slice(0, sep) : 'piper';
+  const name = sep > 0 ? spec.slice(sep + 1) : spec;
+  if (!name) throw new Error('TTS_VOICE_MISSING');
+  if (engine === 'kokoro') {
+    const model = path.resolve(CONFIG.kokoroModel);
+    const voices = path.resolve(CONFIG.kokoroVoicesFile);
+    if (!existsSync(model) || !existsSync(voices)) throw new Error('TTS_VOICE_MISSING');
+    return {
+      engine,
+      text: text.slice(0, CONFIG.kokoroMaxChars),
+      model,
+      voices,
+      voice: name,
+      lang: CONFIG.kokoroLang,
+      out: outWavPath,
+    };
+  }
+  const model = path.resolve(CONFIG.ttsVoicesDir, `${name}.onnx`);
+  if (!existsSync(model) || !existsSync(`${model}.json`)) throw new Error('TTS_VOICE_MISSING');
+  return { engine: 'piper', text, model, out: outWavPath };
 }
 
 async function synthesizeSpeech(text, voiceKey, outWavPath) {
-  const modelName = CONFIG.ttsVoices[voiceKey];
-  const modelPath = path.resolve(CONFIG.ttsVoicesDir, `${modelName}.onnx`);
-  if (!existsSync(modelPath) || !existsSync(`${modelPath}.json`)) throw new Error('TTS_VOICE_MISSING');
-  if (!piperProc) startPiperWorker();
-  if (piperIdleTimer) clearTimeout(piperIdleTimer);
+  const request = buildVoiceRequest(voiceKey, text, outWavPath);
+  if (!voiceProc) startVoiceWorker();
+  if (voiceIdleTimer) clearTimeout(voiceIdleTimer);
 
-  const id = piperNextId++;
-  const proc = piperProc;
+  const id = voiceNextId++;
+  const proc = voiceProc;
   try {
     await new Promise((resolve, reject) => {
       const timer = setTimeout(() => {
-        piperPending.delete(id);
+        voicePending.delete(id);
         reject(new Error('TTS_TIMEOUT'));
         // Un proceso trabado no se reutiliza: el próximo pedido abre uno nuevo
-        if (piperProc === proc) stopPiperWorker();
+        if (voiceProc === proc) stopVoiceWorker();
       }, CONFIG.ttsTimeoutMs);
-      piperPending.set(id, { resolve, reject, timer });
-      proc.stdin.write(`${JSON.stringify({ id, text, model: modelPath, out: outWavPath })}\n`);
+      voicePending.set(id, { resolve, reject, timer });
+      proc.stdin.write(`${JSON.stringify({ id, ...request })}\n`);
     });
   } finally {
-    schedulePiperIdleStop();
+    scheduleVoiceIdleStop();
   }
 }
 
@@ -4792,7 +4838,7 @@ function bratSpokenText(text) {
 
 process.on('exit', () => {
   try {
-    piperProc?.kill();
+    voiceProc?.kill();
   } catch {}
 });
 
@@ -5522,7 +5568,7 @@ async function startBot() {
         clearPairingCodeFile();
         logLine(
           'INFO',
-          `[CONECTADO] Bot activo (${CONFIG.botNumber}) | Privado: ${CONFIG.privateOnlyOwnerAndSelf ? 'solo dueño+propio' : 'todos'} | Grupos: ${CONFIG.respondInGroupsOnlySelf ? `por permiso (|permiso-on) · ${dynamicAllowedGroups.size + CONFIG.allowedGroupJids.length} habilitado(s) · ACK ${CONFIG.groupAckMode} · cooldown ${Math.round(CONFIG.groupUserCooldownMs / 1000)}s` : 'desactivado'} | Tope/min: ${CONFIG.maxStickersPerMinutePerUser || '∞'} por usuario · ${CONFIG.maxStickersPerMinuteGlobal || '∞'} total | Prefijos: ${CONFIG.commandPrefixes.join(' ')} | Comandos: /s1..7, /largo[1..7], /medio[1..7], /nitido[1..7], /loop[1..7], /fijo[1..7], /tktk, /dl, /descargar, /r1..5, /brat, /brat-voz (experimental), /borde, /borderon, /borderoff, -border, -border2, /id, /menu (/help, .menu)`
+          `[CONECTADO] Bot activo (${CONFIG.botNumber}) | Privado: ${CONFIG.privateOnlyOwnerAndSelf ? 'solo dueño+propio' : 'todos'} | Grupos: ${CONFIG.respondInGroupsOnlySelf ? `por permiso (|permiso-on) · ${dynamicAllowedGroups.size + CONFIG.allowedGroupJids.length} habilitado(s) · ACK ${CONFIG.groupAckMode} · cooldown ${Math.round(CONFIG.groupUserCooldownMs / 1000)}s` : 'desactivado'} | Tope/min: ${CONFIG.maxStickersPerMinutePerUser || '∞'} por usuario · ${CONFIG.maxStickersPerMinuteGlobal || '∞'} total | Prefijos: ${CONFIG.commandPrefixes.join(' ')} | Comandos: /s1..7, /largo[1..7], /medio[1..7], /nitido[1..7], /loop[1..7], /fijo[1..7], /tktk, /dl, /descargar, /r1..5, /brat, /brat-voz/-mujer/-es/-robot/-dora/-alex/-santa (experimental), /borde, /borderon, /borderoff, -border, -border2, /id, /menu (/help, .menu)`
         );
       }
 

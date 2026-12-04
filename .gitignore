@@ -28,9 +28,10 @@ CONTEXTO-CHAT.md
 # Videos de prueba locales
 pruebas/
 
-# Voz (Piper): el entorno de Python y los modelos se instalan aparte (ver tts/LEEME.md)
+# Voz (Piper y Kokoro): el entorno de Python y los modelos se instalan aparte (ver tts/LEEME.md)
 tts/venv/
 tts/voces/
+tts/kokoro/
 
 # Fuente de emojis de /brat (Noto Color Emoji, la descarga el bot)
 fonts/

@@ -111,27 +111,39 @@ export default {
     cookiesFile: './cookies.txt',
   },
 
-  // EXPERIMENTAL: voz para /brat-voz, /brat-mujer, /brat-es y /brat-robot (Piper, en tu PC).
-  // Instalación y licencias de las voces: tts/LEEME.md. Si Piper no está instalado, esos comandos avisan y no hacen nada más.
+  // EXPERIMENTAL: voz para /brat-voz, /brat-mujer, /brat-es, /brat-robot, /brat-dora, /brat-alex y /brat-santa.
+  // Se genera en tu PC con Piper (rápido) o Kokoro (más natural, más lento). Instalación y licencias: tts/LEEME.md.
+  // Si una voz no está instalada, su comando avisa y no hace nada más.
   tts: {
     // false = desactiva los comandos con voz
     enabled: true,
-    // Python con Piper instalado. Vacío = ./tts/venv (Scripts\python.exe en Windows, bin/python en Linux y macOS)
+    // Python con Piper (y Kokoro) instalados. Vacío = ./tts/venv (Scripts\python.exe en Windows, bin/python en Linux y macOS)
     python: '',
-    // Carpeta con los modelos de voz (.onnx + .onnx.json)
+    // Carpeta con los modelos de Piper (.onnx + .onnx.json)
     voicesDir: './tts/voces',
-    // Modelo de cada voz (nombre del archivo sin .onnx)
+    // Voz de cada comando: el modelo de Piper (sin .onnx) o "kokoro:<voz>"
     voices: {
-      hombre: 'es_MX-ald-medium',
-      mujer: 'es_MX-claude-high',
-      espana: 'es_ES-davefx-medium',
+      hombre: 'es_MX-ald-medium', // /brat-voz, /brat-hombre y /brat-robot
+      mujer: 'es_MX-claude-high', // /brat-mujer
+      espana: 'es_ES-davefx-medium', // /brat-es
+      dora: 'kokoro:ef_dora', // /brat-dora
+      alex: 'kokoro:em_alex', // /brat-alex
+      santa: 'kokoro:em_santa', // /brat-santa
     },
-    // Máximo de caracteres que se leen en voz alta
+    kokoro: {
+      model: './tts/kokoro/kokoro-v1.0.int8.onnx',
+      voicesFile: './tts/kokoro/voices-v1.0.bin',
+      // es-419 = pronunciación latinoamericana ("c" y "z" como "s"); es = España
+      lang: 'es-419',
+      // Kokoro tarda unas 2-3 veces la duración del audio: se le pasa menos texto
+      maxChars: 150,
+    },
+    // Máximo de caracteres que se leen en voz alta con Piper
     maxChars: 300,
     // Minutos sin pedidos antes de cerrar el proceso de voz para liberar memoria
     idleMinutes: 10,
     // Tiempo máximo por audio en ms
-    timeoutMs: 30_000,
+    timeoutMs: 90_000,
   },
 
   loop: {
