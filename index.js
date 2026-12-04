@@ -163,6 +163,7 @@ const DEFAULT_WEBP_TUNING = {
   maxScale: 512,
   upscaleMinQuality: 75,
   rescuePasses: 3,
+  fullFrames: true,
   keyframeSeconds: 1,
   maxKeyframeSegments: 40,
 };
@@ -397,6 +398,7 @@ function applyExternalSettings(raw) {
     maxScale: Math.round(pickNumber(tuning.maxScale, DEFAULT_WEBP_TUNING.maxScale, 64, 512) / 16) * 16,
     upscaleMinQuality: Math.round(pickNumber(tuning.upscaleMinQuality, DEFAULT_WEBP_TUNING.upscaleMinQuality, 1, 100)),
     rescuePasses: Math.round(pickNumber(tuning.rescuePasses, DEFAULT_WEBP_TUNING.rescuePasses, 0, 10)),
+    fullFrames: pickBoolean(tuning.fullFrames, DEFAULT_WEBP_TUNING.fullFrames),
     keyframeSeconds: pickNumber(tuning.keyframeSeconds, DEFAULT_WEBP_TUNING.keyframeSeconds, 0, 60),
     maxKeyframeSegments: Math.round(pickNumber(tuning.maxKeyframeSegments, DEFAULT_WEBP_TUNING.maxKeyframeSegments, 2, 200)),
   };
@@ -2828,6 +2830,20 @@ function planKeyframeSegments(durationSec, fps) {
 // Una sola lectura del video: split reparte los frames y cada tramo se codifica en paralelo.
 // Después se unen los frames de todos los tramos en un solo WebP animado.
 async function encodeAnimatedWebpWithKeyframes({ inputArgs, vf, encodeArgs, outputPath, durationSec, fps }) {
+  if (WEBP_TUNING.fullFrames) {
+    // Todos los frames completos (encoder libwebp en vez de libwebp_anim): ningún frame depende de otro,
+    // así que WhatsApp no puede dejar restos aunque se salte frames. Pesa más; el bot baja calidad para compensar.
+    await runFfmpeg(['-y', ...inputArgs, '-vf', vf, ...encodeArgs.map((arg) => (arg === 'libwebp_anim' ? 'libwebp' : arg)), outputPath]);
+    const img = new Webp.Image();
+    await img.load(outputPath);
+    if (img.hasAnim) {
+      // Sin mezcla: cada frame reemplaza al anterior, también en las zonas transparentes del borde
+      for (const frame of img.anim.frames) frame.blend = false;
+      await fs.writeFile(outputPath, await img.save(null));
+    }
+    return;
+  }
+
   const { segments, perSegment } = planKeyframeSegments(durationSec, fps);
   if (segments <= 1) {
     await runFfmpeg(['-y', ...inputArgs, '-vf', vf, ...encodeArgs, outputPath]);

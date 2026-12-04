@@ -185,7 +185,12 @@ export default {
     // Intentos extra si incluso la última fila se pasó del límite
     rescuePasses: 3,
 
-    // Cada cuántos segundos el sticker animado lleva un frame completo (0 = nunca).
+    // true: todos los frames del sticker animado van completos, sin depender del anterior.
+    // Evita que el sticker se vea "roto" en bloques en WhatsApp, pero pesa más, así que el bot baja
+    // resolución o fps para no pasar del tope. false: frames parciales + un frame completo cada keyframeSeconds.
+    fullFrames: true,
+
+    // Solo con fullFrames: false. Cada cuántos segundos el sticker animado lleva un frame completo (0 = nunca).
     // Sin esto, casi todos los frames son "parches" del anterior y, si WhatsApp se salta uno,
     // el sticker se ve roto en bloques hasta el final. Cuesta poco: +0-20 % de peso a igual calidad.
     keyframeSeconds: 1,
