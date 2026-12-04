@@ -2,6 +2,7 @@
 .env
 auth_session/
 cookies.txt
+CODIGO-VINCULACION.txt
 allowed_groups.json
 allowed_groups.json.tmp
 black_bars_chats.json

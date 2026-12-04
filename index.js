@@ -6,6 +6,7 @@ import { appendFileSync, renameSync, statSync } from 'node:fs';
 import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
+import readline from 'node:readline/promises';
 import { pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
 import * as baileys from '@rexxhayanasi/elaina-baileys';
@@ -4924,8 +4925,7 @@ async function startBot() {
         try {
           await sleep(2500);
           const code = await sock.requestPairingCode(CONFIG.botNumber);
-          const formatted = code?.match(/.{1,4}/g)?.join('-') || code;
-          console.log(`\n[VINCULACIÓN] Ingresa este código en WhatsApp (${CONFIG.botNumber}): ${formatted}\n`);
+          await showPairingCode(code, CONFIG.botNumber);
         } catch (err) {
           pairingRequested = false;
           console.error('[ERROR PAIRING CODE]', err?.message || err);
@@ -4935,6 +4935,10 @@ async function startBot() {
       if (connection === 'open') {
         isSocketOpen = true;
         reconnectAttempts = 0;
+        if (pairingRequested) {
+          logLine('INFO', '[VINCULADO] WhatsApp quedó vinculado. La sesión se guardó en ./auth_session.');
+        }
+        clearPairingCodeFile();
         logLine(
           'INFO',
           `[CONECTADO] Bot activo (${CONFIG.botNumber}) | Privado: ${CONFIG.privateOnlyOwnerAndSelf ? 'solo dueño+propio' : 'todos'} | Grupos: ${CONFIG.respondInGroupsOnlySelf ? `por permiso (|permiso-on) · ${dynamicAllowedGroups.size + CONFIG.allowedGroupJids.length} habilitado(s) · ACK ${CONFIG.groupAckMode} · cooldown ${Math.round(CONFIG.groupUserCooldownMs / 1000)}s` : 'desactivado'} | Tope/min: ${CONFIG.maxStickersPerMinutePerUser || '∞'} por usuario · ${CONFIG.maxStickersPerMinuteGlobal || '∞'} total | Prefijos: ${CONFIG.commandPrefixes.join(' ')} | Comandos: /s1..7, /largo[1..7], /medio[1..7], /nitido[1..7], /loop[1..7], /fijo[1..7], /tktk, /dl, /descargar, /r1..5, /borde, /borderon, /borderoff, -border, -border2, /id, /help`
@@ -5282,6 +5286,196 @@ async function startBot() {
   }
 }
 
+// ---------- Primera vinculación: pedir el número, mostrar el código y dejarlo en un archivo ----------
+// Solo actúa cuando ./auth_session todavía no está vinculada; con una sesión vinculada no hace nada.
+const PAIRING_CODE_FILE = path.resolve('./CODIGO-VINCULACION.txt');
+const ENV_FILE = path.resolve('./.env');
+const ENV_EXAMPLE_FILE = path.resolve('./.env.example');
+
+const PAIRING_STEPS = [
+  'En el teléfono del bot:',
+  '  1. Abre WhatsApp > Ajustes (o el menú ⋮) > Dispositivos vinculados',
+  '  2. Toca "Vincular un dispositivo"',
+  '  3. Toca "Vincular con el número de teléfono"',
+  '  4. Escribe el código',
+];
+
+function printBox(lines) {
+  const width = Math.max(...lines.map((line) => [...line].length));
+  const out = [
+    `┌${'─'.repeat(width + 2)}┐`,
+    ...lines.map((line) => `│ ${line}${' '.repeat(width - [...line].length)} │`),
+    `└${'─'.repeat(width + 2)}┘`,
+  ];
+  console.log(`\n${out.join('\n')}\n`);
+}
+
+// Escribe solo en bot.log (logLine también imprime en la terminal y el recuadro ya se mostró)
+function appendLogFileOnly(level, message) {
+  fs.appendFile(LOG_FILE, `[${new Date().toISOString()}] [${level}] ${message}\n`).catch(() => {});
+}
+
+async function writePairingCodeFile(lines) {
+  const text = [...lines, '', `(Creado por el bot el ${new Date().toLocaleString()}; se borra solo al vincular.)`, ''];
+  await fs.writeFile(PAIRING_CODE_FILE, text.join(os.EOL), 'utf8').catch((err) => {
+    logLine('WARN', `[VINCULACIÓN] No se pudo escribir ${path.basename(PAIRING_CODE_FILE)}: ${err?.message || err}`);
+  });
+}
+
+function clearPairingCodeFile() {
+  fs.rm(PAIRING_CODE_FILE, { force: true }).catch(() => {});
+}
+
+async function showPairingCode(code, number) {
+  const formatted = code?.match(/.{1,4}/g)?.join('-') || code;
+  printBox([
+    'VINCULAR WHATSAPP',
+    '',
+    `Código:  ${formatted}`,
+    `Número:  +${number}`,
+    '',
+    ...PAIRING_STEPS,
+    '',
+    'Si el bot se reconecta, muestra un código nuevo: usa siempre el último.',
+  ]);
+  appendLogFileOnly('INFO', `[VINCULACIÓN] Código para +${number}: ${formatted} (también en ${path.basename(PAIRING_CODE_FILE)})`);
+  await writePairingCodeFile([
+    'CÓDIGO PARA VINCULAR EL BOT A WHATSAPP',
+    '',
+    `Código:  ${formatted}`,
+    `Número:  +${number}`,
+    '',
+    ...PAIRING_STEPS,
+    '',
+    'Si el bot se reconecta, este archivo se actualiza con un código nuevo: usa siempre el último.',
+  ]);
+}
+
+async function isSessionLinked() {
+  try {
+    const creds = JSON.parse(await fs.readFile(path.join(CONFIG.authDir, 'creds.json'), 'utf8'));
+    return creds?.registered === true;
+  } catch {
+    return false;
+  }
+}
+
+function parsePhoneInput(raw) {
+  const digits = String(raw || '').replace(/\D/g, '');
+  if (digits.length < 8 || digits.length > 15 || digits.startsWith('0')) return null;
+  return digits;
+}
+
+// Cambia o agrega KEY=valor en .env (lo crea a partir de .env.example si no existe)
+async function saveEnvValues(values) {
+  let text;
+  try {
+    text = await fs.readFile(ENV_FILE, 'utf8');
+  } catch (err) {
+    if (err?.code !== 'ENOENT') throw err;
+    text = await fs.readFile(ENV_EXAMPLE_FILE, 'utf8').catch(() => '');
+  }
+  const eol = text.includes('\r\n') ? '\r\n' : '\n';
+  for (const [key, value] of Object.entries(values)) {
+    const re = new RegExp(`^[ \\t]*${key}[ \\t]*=.*$`, 'm');
+    if (re.test(text)) {
+      text = text.replace(re, `${key}=${value}`);
+    } else {
+      text = `${text}${text && !text.endsWith('\n') ? eol : ''}${key}=${value}${eol}`;
+    }
+  }
+  await fs.writeFile(ENV_FILE, text, 'utf8');
+}
+
+async function askNumbersInTerminal() {
+  const rl = readline.createInterface({ input: process.stdin, output: process.stdout });
+  let answered = false;
+  const cancel = () => {
+    console.log('\nCancelado. Vuelve a abrir el bot cuando quieras vincularlo.');
+    process.exit(0);
+  };
+  rl.on('SIGINT', cancel);
+  // Ctrl+Z / Ctrl+D (fin de la entrada) a mitad de una pregunta: salir avisando, no quedarse colgado
+  rl.on('close', () => { if (!answered) cancel(); });
+
+  printBox([
+    'PRIMERA VEZ: VAMOS A VINCULAR EL BOT',
+    '',
+    'Escribe el número de WhatsApp que será el bot,',
+    'con código de país (ej: 573001234567 para Colombia).',
+    'Puedes escribirlo con +, espacios o guiones.',
+  ]);
+
+  let botNumber = null;
+  let ownerNumber = CONFIG.ownerNumber || '';
+  try {
+    while (!botNumber) {
+      const candidate = parsePhoneInput(await rl.question('Número del bot: '));
+      if (!candidate) {
+        console.log('  Ese número no parece válido. Escribe el código de país y el número (ej: 573001234567).');
+        continue;
+      }
+      const answer = (await rl.question(`  Se usará +${candidate}. ¿Es correcto? (S/n): `)).trim().toLowerCase();
+      if (answer === '' || answer.startsWith('s') || answer.startsWith('y')) botNumber = candidate;
+    }
+
+    if (!ownerNumber) {
+      console.log('\nOpcional: tu número personal (dueño). No tiene los límites anti-spam y puede usar /borderoff.');
+      while (true) {
+        const raw = (await rl.question('Tu número personal (Enter para omitir): ')).trim();
+        if (!raw) break;
+        const candidate = parsePhoneInput(raw);
+        if (candidate) {
+          ownerNumber = candidate;
+          break;
+        }
+        console.log('  Ese número no parece válido. Escríbelo con código de país, o deja vacío para omitir.');
+      }
+    }
+    answered = true;
+  } finally {
+    rl.close();
+  }
+
+  ENV.botNumber = botNumber;
+  CONFIG.botNumber = botNumber;
+  const toSave = { BOT_NUMBER: botNumber };
+  if (ownerNumber && !ENV.ownerNumber) {
+    ENV.ownerNumber = ownerNumber;
+    CONFIG.ownerNumber = ownerNumber;
+    toSave.OWNER_NUMBER = ownerNumber;
+  }
+  try {
+    await saveEnvValues(toSave);
+    console.log('\nGuardado en .env: la próxima vez no te lo preguntará.\nPidiendo el código de vinculación a WhatsApp...');
+  } catch (err) {
+    console.log(`\nNo se pudo guardar en .env (${err?.message || err}). Esta vez funciona igual; escríbelo a mano en .env para la próxima.`);
+  }
+}
+
+async function prepareFirstLink() {
+  if (await isSessionLinked()) {
+    clearPairingCodeFile(); // por si quedó uno de una vinculación anterior
+    return;
+  }
+  if (!CONFIG.usePairingCode || CONFIG.botNumber) return;
+
+  if (process.stdin.isTTY && process.stdout.isTTY) {
+    await askNumbersInTerminal();
+    return;
+  }
+
+  // Sin terminal (arranque automático u oculto): no se puede preguntar, se deja el aviso en el archivo
+  await writePairingCodeFile([
+    'EL BOT NO ESTÁ VINCULADO Y FALTA SU NÚMERO',
+    '',
+    'Opción 1: abre una terminal en la carpeta del bot y ejecuta "npm start".',
+    '          El bot te pedirá el número y te mostrará el código.',
+    'Opción 2: escribe BOT_NUMBER=573001234567 (tu número, solo dígitos) en el archivo .env',
+    '          y vuelve a abrir el bot. El código aparecerá en este archivo.',
+  ]);
+}
+
 // Una sola copia del bot: dos copias con la misma sesión se expulsan entre sí (error 440 "conflict").
 // Se usa un puerto local como candado; Windows/Linux lo liberan solos si el bot se cierra o se cae.
 const SINGLE_INSTANCE_PORT = Number.parseInt(process.env.BOT_LOCK_PORT || '47391', 10) || 47391;
@@ -5396,6 +5590,7 @@ async function init() {
   await fs.mkdir(CONFIG.tempRoot, { recursive: true });
   await fs.mkdir(CONFIG.staticCoversDir, { recursive: true });
 
+  await prepareFirstLink();
   await startBot();
 }
 

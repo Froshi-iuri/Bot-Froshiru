@@ -68,6 +68,10 @@ npm install
 
 Los datos privados (números) van en un archivo llamado `.env`, que **nunca** se sube a GitHub.
 
+> **Atajo:** puedes saltarte este paso. Si el bot arranca sin número, te lo pregunta en la terminal y crea el `.env` por ti (ver el paso 4).
+
+Para hacerlo a mano:
+
 1. Copia la plantilla:
    - Windows (PowerShell): `Copy-Item .env.example .env`
    - Linux / macOS: `cp .env.example .env`
@@ -98,10 +102,15 @@ Los números van con **código de país y solo dígitos**: sin `+`, espacios ni 
 npm start
 ```
 
-La primera vez aparece en la terminal un **código de vinculación** de 8 caracteres:
+La primera vez:
 
-1. En el teléfono del bot abre WhatsApp → **Dispositivos vinculados** → **Vincular un dispositivo**.
-2. Toca **Vincular con el número de teléfono** e ingresa el código.
+1. **Si falta el número del bot**, el bot lo pregunta en la terminal. Puedes escribirlo con `+`, espacios o guiones, y te pide confirmarlo. Después pregunta (opcional) tu número personal de dueño. Los dos se guardan en `.env`, así que no vuelve a preguntar.
+2. Aparece un **recuadro con el código de vinculación** de 8 caracteres y los pasos:
+   - En el teléfono del bot abre WhatsApp → **Dispositivos vinculados** → **Vincular un dispositivo**.
+   - Toca **Vincular con el número de teléfono** e ingresa el código.
+3. El código también queda en el archivo **`CODIGO-VINCULACION.txt`**, en la carpeta del bot (útil si el bot corre oculto o en segundo plano). Si el bot se reconecta antes de que lo uses, el código cambia: usa siempre el último. El archivo se borra solo al vincular.
+
+Si el bot corre sin terminal (por ejemplo, con un arranque automático) y falta el número, no puede preguntarlo: deja las instrucciones en `CODIGO-VINCULACION.txt`.
 
 La sesión se guarda en la carpeta `auth_session/` y no tendrás que repetirlo. Para apagar el bot usa **Ctrl + C**: así se cierra la conexión sin dañar la sesión.
 
@@ -295,6 +304,7 @@ Si Instagram o YouTube piden iniciar sesión para algún video, exporta las cook
 | `package.json` / `package-lock.json` | Sí | Librerías y sus versiones exactas |
 | `.env` | **No** | Tus números |
 | `auth_session/` | **No** | Sesión de WhatsApp (quien la tenga controla la cuenta) |
+| `CODIGO-VINCULACION.txt` | **No** | Código de vinculación mientras el bot no está vinculado (se borra solo) |
 | `cookies.txt` | **No** | Cookies opcionales para `/dl` |
 | `allowed_groups.json` | **No** | Grupos activados con `\|permiso-on` |
 | `black_bars_chats.json` | **No** | Chats con `/borderoff` |
@@ -314,7 +324,8 @@ Los archivos que no se suben los crea el bot solo al usarse. Si compartes la car
 | `Falta BOT_NUMBER en el archivo .env` | Crea el `.env` (paso 3) y escribe el número. |
 | `'ffmpeg' no se reconoce` o `spawn ffmpeg ENOENT` | FFmpeg no está instalado o no está en el PATH. Reinstálalo y reinicia la terminal. |
 | `/dl` o `/tktk` fallan siempre | Actualiza yt-dlp: `yt-dlp -U` (o `python3 -m pip install -U yt-dlp`). |
-| No aparece el código de vinculación | Revisa `BOT_NUMBER` y borra `auth_session/` si quedó una sesión vieja. |
+| No aparece el código de vinculación | Mira `CODIGO-VINCULACION.txt` en la carpeta del bot. Si no está, revisa `BOT_NUMBER` en `.env` y borra `auth_session/` si quedó una sesión vieja. |
+| Escribí mal el número del bot | Corrige `BOT_NUMBER` en `.env` (o borra esa línea para que lo vuelva a preguntar) y abre el bot de nuevo. |
 | `[YA ABIERTO] Ya hay otra copia del bot corriendo` | El bot ya está abierto en otra ventana o en segundo plano. Ciérralo antes de abrir otro: dos copias con la misma sesión se desconectan entre sí (error 440 "conflict"). |
 | `Código: 440 (Stream Errored (conflict))` | Hay dos copias del bot abiertas, o la misma sesión está en otro programa. Deja solo una. |
 | `Código: 503` o `stream errored out` de vez en cuando | Caídas normales del lado de WhatsApp; el bot se reconecta solo. |
