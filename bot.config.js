@@ -6,8 +6,8 @@ export default {
   bot: {
     // Los números del bot y del dueño NO van aquí: van en el archivo .env (copia .env.example).
     // Nombre del paquete y autor que aparecen al ver la info de los stickers
-    packName: 'Audio Stickers',
-    authorName: 'Bot Privado',
+    packName: '\u200B',
+    authorName: '\u200B',
     // Prefijos aceptados al inicio de cada comando (puedes dejar uno o varios y editar sin reiniciar).
     // El primero de la lista se usa como ejemplo principal en /help.
     commandPrefixes: ['/', '|', '#', '!'],
