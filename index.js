@@ -245,6 +245,13 @@ function pickString(val, fallback) {
   return typeof val === 'string' && val.trim().length > 0 ? val.trim() : fallback;
 }
 
+// Nombre de paquete o autor del sticker: si se deja vacío (o solo con caracteres invisibles
+// como ​), el sticker se manda sin ese dato. Si no está en la config, se usa el de siempre.
+function pickStickerLabel(val, fallback) {
+  if (typeof val !== 'string') return fallback;
+  return val.replace(/[​-‍⁠﻿]/g, '').trim();
+}
+
 function pickBoolean(val, fallback) {
   return typeof val === 'boolean' ? val : fallback;
 }
@@ -328,8 +335,9 @@ function applyExternalSettings(raw) {
     privateOnlyOwnerAndSelf: pickBoolean(access.privateOnlyOwnerAndSelf, DEFAULT_CONFIG.privateOnlyOwnerAndSelf),
     allowedGroupJids: pickStringArray(access.allowedGroupJids, DEFAULT_CONFIG.allowedGroupJids),
     cleanIgnoredGroupKeys: pickBoolean(access.cleanIgnoredGroupKeys, DEFAULT_CONFIG.cleanIgnoredGroupKeys),
-    packName: pickString(bot.packName, DEFAULT_CONFIG.packName),
-    authorName: pickString(bot.authorName, DEFAULT_CONFIG.authorName),
+    // '' = no poner nombre de paquete o autor en los stickers (a diferencia de pickString)
+    packName: pickStickerLabel(bot.packName, DEFAULT_CONFIG.packName),
+    authorName: pickStickerLabel(bot.authorName, DEFAULT_CONFIG.authorName),
     commandPrefixes: pickCommandPrefixes(bot.commandPrefixes, DEFAULT_CONFIG.commandPrefixes),
     usePairingCode: pickBoolean(bot.usePairingCode, DEFAULT_CONFIG.usePairingCode),
     quoteReply: pickBoolean(bot.quoteReply, DEFAULT_CONFIG.quoteReply),
@@ -3327,8 +3335,9 @@ async function addStickerExif(webpBuffer, packName, authorName, soundSha256 = nu
 
   const payload = {
     'sticker-pack-id': crypto.randomBytes(16).toString('hex'),
-    'sticker-pack-name': packName,
-    'sticker-pack-publisher': authorName,
+    // Vacíos = el sticker sale sin nombre de paquete ni autor
+    ...(packName ? { 'sticker-pack-name': packName } : {}),
+    ...(authorName ? { 'sticker-pack-publisher': authorName } : {}),
     emojis: ['🔊'],
   };
   // WhatsApp Android lee "sound-sha256" del EXIF para guardar el sticker con su sonido (favoritos).

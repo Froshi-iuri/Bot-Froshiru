@@ -5,9 +5,10 @@
 export default {
   bot: {
     // Los números del bot y del dueño NO van aquí: van en el archivo .env (copia .env.example).
-    // Nombre del paquete y autor que aparecen al ver la info de los stickers
-    packName: '\u200B',
-    authorName: '\u200B',
+    // Nombre del paquete y autor que aparecen al ver la info de los stickers.
+    // D\u00E9jalos vac\u00EDos ('') para que no salgan.
+    packName: '',
+    authorName: '',
     // Prefijos aceptados al inicio de cada comando (puedes dejar uno o varios y editar sin reiniciar).
     // El primero de la lista se usa como ejemplo principal en /help.
     commandPrefixes: ['/', '|', '#', '!'],
