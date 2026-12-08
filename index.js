@@ -1239,6 +1239,219 @@ function isBlackBarsAutoTrimChat(jid) {
   return blackBarsOffChats.has(chatKeyForBlackBars(jid));
 }
 
+// ---------- Caché persistente de audio-stickers (recupera el audio cuando WhatsApp lo omite al citar) ----------
+const AUDIO_STICKERS_CACHE_PATH = path.resolve('./audio_stickers_cache.json');
+const MAX_AUDIO_STICKER_CACHE = 2000;
+const audioStickerEntries = [];
+const audioStickerByMsgId = new Map();
+const audioStickerBySoundSha = new Map();
+const audioStickerByStickerSha = new Map();
+let audioCacheWriteChain = Promise.resolve();
+
+function toBase64Bytes(val) {
+  if (!val) return null;
+  if (typeof val === 'string') {
+    const trimmed = val.trim();
+    return trimmed || null;
+  }
+  if (Buffer.isBuffer(val)) return val.length > 0 ? val.toString('base64') : null;
+  if (ArrayBuffer.isView(val)) {
+    const buf = Buffer.from(val.buffer, val.byteOffset, val.byteLength);
+    return buf.length > 0 ? buf.toString('base64') : null;
+  }
+  if (val?.type === 'Buffer' && Array.isArray(val.data)) {
+    const buf = Buffer.from(val.data);
+    return buf.length > 0 ? buf.toString('base64') : null;
+  }
+  return null;
+}
+
+function parseExifJsonFromBuffer(exifBuf) {
+  if (!exifBuf || !Buffer.isBuffer(exifBuf) || exifBuf.length === 0) return null;
+  const start = exifBuf.indexOf(0x7b);
+  const end = exifBuf.lastIndexOf(0x7d);
+  if (start === -1 || end <= start) return null;
+  try {
+    return JSON.parse(exifBuf.subarray(start, end + 1).toString('utf8'));
+  } catch {
+    return null;
+  }
+}
+
+function extractExifSoundSha256FromImage(webpImg) {
+  const json = parseExifJsonFromBuffer(webpImg?.exif);
+  const sha = typeof json?.['sound-sha256'] === 'string' ? json['sound-sha256'].trim() : '';
+  return sha || null;
+}
+
+function serializeAudioMessage(audioMsg) {
+  if (!audioMsg || typeof audioMsg !== 'object') return null;
+  const mediaKeyB64 = toBase64Bytes(audioMsg.mediaKey);
+  const url = typeof audioMsg.url === 'string' && audioMsg.url.trim() ? audioMsg.url.trim() : null;
+  const directPath = typeof audioMsg.directPath === 'string' && audioMsg.directPath.trim() ? audioMsg.directPath.trim() : null;
+  if (!mediaKeyB64 || (!url && !directPath)) return null;
+  const fileLength = Number(audioMsg.fileLength || 0);
+  const seconds = Number(audioMsg.seconds || 0);
+  const mediaKeyTimestamp = Number(audioMsg.mediaKeyTimestamp || 0);
+  const fileSha256B64 = toBase64Bytes(audioMsg.fileSha256);
+  const fileEncSha256B64 = toBase64Bytes(audioMsg.fileEncSha256);
+  return {
+    ...(url ? { url } : {}),
+    ...(directPath ? { directPath } : {}),
+    mimetype: typeof audioMsg.mimetype === 'string' && audioMsg.mimetype.trim()
+      ? audioMsg.mimetype.trim()
+      : 'audio/ogg; codecs=opus',
+    ...(Number.isFinite(fileLength) && fileLength > 0 ? { fileLength } : {}),
+    ...(Number.isFinite(seconds) && seconds > 0 ? { seconds } : {}),
+    ...(Number.isFinite(mediaKeyTimestamp) && mediaKeyTimestamp > 0 ? { mediaKeyTimestamp } : {}),
+    mediaKeyB64,
+    ...(fileSha256B64 ? { fileSha256B64 } : {}),
+    ...(fileEncSha256B64 ? { fileEncSha256B64 } : {}),
+  };
+}
+
+function deserializeAudioMessage(stored) {
+  if (!stored || typeof stored !== 'object' || !stored.mediaKeyB64) return null;
+  if (!stored.url && !stored.directPath) return null;
+  return {
+    ...(stored.url ? { url: stored.url } : {}),
+    ...(stored.directPath ? { directPath: stored.directPath } : {}),
+    mimetype: stored.mimetype || 'audio/ogg; codecs=opus',
+    ...(stored.fileLength ? { fileLength: stored.fileLength } : {}),
+    ...(stored.seconds ? { seconds: stored.seconds } : {}),
+    ...(stored.mediaKeyTimestamp ? { mediaKeyTimestamp: stored.mediaKeyTimestamp } : {}),
+    mediaKey: Buffer.from(stored.mediaKeyB64, 'base64'),
+    ...(stored.fileSha256B64 ? { fileSha256: Buffer.from(stored.fileSha256B64, 'base64') } : {}),
+    ...(stored.fileEncSha256B64 ? { fileEncSha256: Buffer.from(stored.fileEncSha256B64, 'base64') } : {}),
+  };
+}
+
+function rebuildAudioStickerIndexes() {
+  audioStickerByMsgId.clear();
+  audioStickerBySoundSha.clear();
+  audioStickerByStickerSha.clear();
+  for (const entry of audioStickerEntries) {
+    if (entry.msgId) audioStickerByMsgId.set(entry.msgId, entry);
+    if (entry.soundSha256) audioStickerBySoundSha.set(entry.soundSha256, entry);
+    if (entry.stickerSha256) audioStickerByStickerSha.set(entry.stickerSha256, entry);
+  }
+}
+
+async function loadAudioStickersCache() {
+  try {
+    const parsed = JSON.parse(await fs.readFile(AUDIO_STICKERS_CACHE_PATH, 'utf8'));
+    audioStickerEntries.length = 0;
+    if (Array.isArray(parsed)) {
+      for (const item of parsed) {
+        if (!item || typeof item !== 'object') continue;
+        if (!deserializeAudioMessage(item.audioMessage)) continue;
+        audioStickerEntries.push({
+          msgId: typeof item.msgId === 'string' && item.msgId ? item.msgId : null,
+          msgKey: item.msgKey && typeof item.msgKey === 'object' ? item.msgKey : null,
+          soundSha256: typeof item.soundSha256 === 'string' && item.soundSha256 ? item.soundSha256 : null,
+          stickerSha256: typeof item.stickerSha256 === 'string' && item.stickerSha256 ? item.stickerSha256 : null,
+          audioMessage: item.audioMessage,
+        });
+      }
+      if (audioStickerEntries.length > MAX_AUDIO_STICKER_CACHE) {
+        audioStickerEntries.splice(0, audioStickerEntries.length - MAX_AUDIO_STICKER_CACHE);
+      }
+    }
+    rebuildAudioStickerIndexes();
+    logLine('INFO', `[AUDIO CACHE] ${audioStickerEntries.length} sticker(s) con sonido cargados.`);
+  } catch (err) {
+    if (err?.code !== 'ENOENT') {
+      logLine('WARN', `[AUDIO CACHE WARN] No se pudo leer audio_stickers_cache.json (${err?.message || err}).`);
+    }
+  }
+}
+
+function saveAudioStickersCache() {
+  audioCacheWriteChain = audioCacheWriteChain
+    .catch(() => {})
+    .then(async () => {
+      const tmpPath = `${AUDIO_STICKERS_CACHE_PATH}.tmp`;
+      await fs.writeFile(tmpPath, `${JSON.stringify(audioStickerEntries)}\n`, 'utf8');
+      await fs.rename(tmpPath, AUDIO_STICKERS_CACHE_PATH);
+    });
+  return audioCacheWriteChain;
+}
+
+function rememberAudioSticker({ msgId = null, msgKey = null, soundSha256 = null, stickerSha256 = null, audioMessage }) {
+  const serialized = serializeAudioMessage(audioMessage);
+  if (!serialized) return;
+
+  const cleanMsgId = typeof msgId === 'string' && msgId ? msgId : null;
+  const cleanSoundSha = toBase64Bytes(soundSha256) || serialized.fileSha256B64 || null;
+  const cleanStickerSha = toBase64Bytes(stickerSha256) || null;
+  if (!cleanMsgId && !cleanSoundSha && !cleanStickerSha) return;
+
+  for (let i = audioStickerEntries.length - 1; i >= 0; i -= 1) {
+    const e = audioStickerEntries[i];
+    if ((cleanMsgId && e.msgId === cleanMsgId) || (!cleanMsgId && cleanSoundSha && e.soundSha256 === cleanSoundSha)) {
+      audioStickerEntries.splice(i, 1);
+    }
+  }
+
+  audioStickerEntries.push({
+    msgId: cleanMsgId,
+    msgKey: msgKey && typeof msgKey === 'object' ? msgKey : null,
+    soundSha256: cleanSoundSha,
+    stickerSha256: cleanStickerSha,
+    audioMessage: serialized,
+  });
+
+  if (audioStickerEntries.length > MAX_AUDIO_STICKER_CACHE) {
+    audioStickerEntries.splice(0, audioStickerEntries.length - MAX_AUDIO_STICKER_CACHE);
+  }
+  rebuildAudioStickerIndexes();
+  saveAudioStickersCache().catch((err) => {
+    logLine('WARN', `[AUDIO CACHE WARN] No se pudo guardar audio_stickers_cache.json: ${err?.message || err}`);
+  });
+}
+
+function lookupCachedAudioSticker({ msgId = null, soundSha256 = null, stickerSha256 = null } = {}) {
+  const entry =
+    (msgId ? audioStickerByMsgId.get(msgId) : null)
+    || (soundSha256 ? audioStickerBySoundSha.get(soundSha256) : null)
+    || (stickerSha256 ? audioStickerByStickerSha.get(stickerSha256) : null)
+    || null;
+  if (!entry) return null;
+  const audioMessage = deserializeAudioMessage(entry.audioMessage);
+  if (!audioMessage) return null;
+  return { audioMessage, msgKey: entry.msgKey || null };
+}
+
+function resolveStickerAudio({ qKey = null, quotedMsg = null, quotedSticker = null, rawSticker = null, webpImg = null } = {}) {
+  const exifSoundSha = webpImg ? extractExifSoundSha256FromImage(webpImg) : null;
+  const directAudio = getStickerAudioFromMessage(quotedMsg) || quotedSticker?.audioMessage || null;
+  if (directAudio) {
+    return { audioMessage: directAudio, audioKey: qKey, exifSoundSha };
+  }
+
+  const msgId = qKey?.id || null;
+  if (msgId) {
+    const memCached = mediaMessageCache.get(msgId);
+    const memAudio = memCached ? getStickerAudioFromMessage(memCached.content) : null;
+    if (memAudio) {
+      return { audioMessage: memAudio, audioKey: memCached.msg?.key || qKey, exifSoundSha };
+    }
+  }
+
+  const stickerSha = (rawSticker ? crypto.createHash('sha256').update(rawSticker).digest('base64') : null)
+    || toBase64Bytes(quotedSticker?.fileSha256);
+  const diskCached = lookupCachedAudioSticker({ msgId, soundSha256: exifSoundSha, stickerSha256: stickerSha });
+  if (diskCached) {
+    return {
+      audioMessage: diskCached.audioMessage,
+      audioKey: diskCached.msgKey || qKey,
+      exifSoundSha,
+    };
+  }
+
+  return { audioMessage: null, audioKey: qKey, exifSoundSha };
+}
+
 // Comandos que crean stickers (no /tktk, /dl, /r ni /borde)
 function isStickerCreationCommand(cmd) {
   return Boolean(COMMANDS[cmd] || LONG_STICKER_COMMANDS[cmd] || STATIC_STICKER_COMMANDS[cmd] || /^\/loop[1-7]?$/.test(cmd));
@@ -3856,6 +4069,14 @@ async function sendAudioSticker(
 
   trackSentMessageId(waMsg.key.id);
   await sock.relayMessage(jid, waMsg.message, { messageId: waMsg.key.id });
+  cacheMediaMessageIfApplicable(waMsg, waMsg.message);
+  rememberAudioSticker({
+    msgId: waMsg.key.id,
+    msgKey: waMsg.key,
+    soundSha256: computeSoundSha256(audioBuffer),
+    stickerSha256: crypto.createHash('sha256').update(webpBuffer).digest('base64'),
+    audioMessage: cleanAudioMessage,
+  });
 }
 
 function formatVisualLogInfo(webpResult) {
@@ -4000,11 +4221,12 @@ function resolveMediaSources(msg, content) {
 
   const quotedSticker = getStickerFromMessage(quotedMsg);
   if (quotedSticker) {
+    const quotedStickerAudio = getStickerAudioFromMessage(quotedMsg);
     return {
       mode: 'sticker',
       visualSource: { key: qKey, message: { stickerMessage: quotedSticker } },
-      audioSource: quotedSticker.audioMessage
-        ? { key: qKey, message: { audioMessage: quotedSticker.audioMessage } }
+      audioSource: quotedStickerAudio
+        ? { key: qKey, message: { audioMessage: quotedStickerAudio } }
         : null,
     };
   }
@@ -4075,11 +4297,12 @@ function extractDirectMediaSources(msg, content) {
   }
   const directSticker = getStickerFromMessage(content);
   if (directSticker) {
+    const directAudio = getStickerAudioFromMessage(content);
     return {
       mode: 'sticker',
       visualSource: { key: msg.key, message: { stickerMessage: directSticker } },
-      audioSource: directSticker.audioMessage
-        ? { key: msg.key, message: { audioMessage: directSticker.audioMessage } }
+      audioSource: directAudio
+        ? { key: msg.key, message: { audioMessage: directAudio } }
         : null,
     };
   }
@@ -4096,6 +4319,18 @@ function cacheMediaMessageIfApplicable(msg, content) {
   const remoteJid = msg?.key?.remoteJid;
   if (!id || !remoteJid || shouldIgnoreJid(remoteJid)) return;
   if (!extractDirectMediaSources(msg, content)) return;
+
+  const st = getStickerFromMessage(content);
+  const stAudio = getStickerAudioFromMessage(content);
+  if (st && stAudio) {
+    rememberAudioSticker({
+      msgId: id,
+      msgKey: msg.key,
+      soundSha256: toBase64Bytes(stAudio.fileSha256),
+      stickerSha256: toBase64Bytes(st.fileSha256),
+      audioMessage: stAudio,
+    });
+  }
 
   if (mediaMessageCache.has(id)) {
     mediaMessageCache.delete(id);
@@ -4221,13 +4456,14 @@ function resolveStaticStickerAction(msg, content, secondToken) {
 
   const quotedSticker = getStickerFromMessage(quoted?.quotedMessage);
   if (quotedSticker) {
+    const quotedStickerAudio = getStickerAudioFromMessage(quoted?.quotedMessage);
     return {
       action: 'sticker',
       sources: {
         mode: 'sticker',
         visualSource: { key: qKey, message: { stickerMessage: quotedSticker } },
-        audioSource: quotedSticker.audioMessage
-          ? { key: qKey, message: { audioMessage: quotedSticker.audioMessage } }
+        audioSource: quotedStickerAudio
+          ? { key: qKey, message: { audioMessage: quotedStickerAudio } }
           : null,
       },
     };
@@ -4361,7 +4597,19 @@ function resolveCropMediaSource(msg, content) {
 // Sticker normal o el sticker dentro de un audio-sticker
 function getStickerFromMessage(message) {
   if (!message) return null;
-  return message.stickerMessage || message.audioStickerMessage?.message?.stickerMessage || null;
+  const inner = message.audioStickerMessage?.message
+    ? unwrapMessageContent(message.audioStickerMessage.message)
+    : null;
+  return message.stickerMessage || inner?.stickerMessage || null;
+}
+
+function getStickerAudioFromMessage(message) {
+  if (!message) return null;
+  const inner = message.audioStickerMessage?.message
+    ? unwrapMessageContent(message.audioStickerMessage.message)
+    : null;
+  const sticker = message.stickerMessage || inner?.stickerMessage || null;
+  return sticker?.audioMessage || inner?.audioMessage || null;
 }
 
 // /borde: imagen enviada con el comando, o respuesta a un sticker o imagen
@@ -4521,7 +4769,7 @@ async function handleStickerJob(msg, content, commandName, commandSpec, ackPromi
       isAnimated = false;
       webpResult = await convertImageToWebp(imgPath, webpPath, commandSpec);
     } else if (sources.mode === 'sticker') {
-      const [rawSticker, rawAudio] = await Promise.all([
+      const [rawSticker, initialAudio] = await Promise.all([
         downloadBuffer(sock, sources.visualSource.key, sources.visualSource.message),
         sources.audioSource
           ? downloadBuffer(sock, sources.audioSource.key, sources.audioSource.message).catch((err) => {
@@ -4530,6 +4778,33 @@ async function handleStickerJob(msg, content, commandName, commandSpec, ackPromi
           })
           : Promise.resolve(null),
       ]);
+      let rawAudio = initialAudio;
+      if (!rawAudio) {
+        let webpImg = null;
+        try {
+          webpImg = new Webp.Image();
+          await webpImg.load(rawSticker);
+        } catch {
+          webpImg = null;
+        }
+        const resolvedAudio = resolveStickerAudio({
+          qKey: sources.visualSource.key,
+          quotedMsg: null,
+          quotedSticker: sources.visualSource.message?.stickerMessage,
+          rawSticker,
+          webpImg,
+        });
+        if (resolvedAudio.audioMessage) {
+          rawAudio = await downloadBuffer(
+            sock,
+            resolvedAudio.audioKey || sources.visualSource.key,
+            { audioMessage: resolvedAudio.audioMessage }
+          ).catch((err) => {
+            logLine('WARN', `[STICKER AUDIO] [${jobTag(msg)}] No se pudo descargar el audio recuperado (${err?.message || err}); se creará sin audio.`);
+            return null;
+          });
+        }
+      }
       const dlBytes = rawSticker.length + (rawAudio ? rawAudio.length : 0);
       steps.mark(`descarga (${(dlBytes / (1024 * 1024)).toFixed(1)} MB)`);
 
@@ -5976,6 +6251,7 @@ async function sendPlainSticker(sock, jid, quotedMsg, { webpBuffer, isAnimated, 
   );
   trackSentMessageId(waMsg.key.id);
   await sock.relayMessage(jid, waMsg.message, { messageId: waMsg.key.id });
+  cacheMediaMessageIfApplicable(waMsg, waMsg.message);
 }
 
 // mode: 'square' (/r1–/r5 sobre sticker) o 'border' (/borde)
@@ -6114,31 +6390,61 @@ async function handleStealStickerJob(msg, content, commandName, stealArgs, ackPr
   let jobDir = null;
   const steps = createStepTimer();
   try {
-    const [rawSticker, rawAudio] = await Promise.all([
-      downloadBuffer(sock, qKey, { stickerMessage: quotedSticker }),
-      quotedSticker.audioMessage
-        ? downloadBuffer(sock, qKey, { audioMessage: quotedSticker.audioMessage }).catch((err) => {
-          logLine('WARN', `[ROBAR AUDIO] [${jobTag(msg)}] No se pudo descargar el audio del sticker citado (${err?.message || err}); se renombrará sin audio.`);
-          return null;
-        })
-        : Promise.resolve(null),
-    ]);
-    steps.mark(`descarga (${((rawSticker.length + (rawAudio ? rawAudio.length : 0)) / 1024).toFixed(0)} KB)`);
+    const rawSticker = await downloadBuffer(sock, qKey, { stickerMessage: quotedSticker });
 
     const img = new Webp.Image();
     await img.load(rawSticker);
-    const isAnimated = Boolean(img.hasAnim || quotedSticker.isAnimated);
+    const isAnimated = Boolean(img.hasAnim);
     const width = img.width || quotedSticker.width || 512;
     const height = img.height || quotedSticker.height || 512;
 
+    const resolvedAudio = resolveStickerAudio({
+      qKey,
+      quotedMsg: quoted?.quotedMessage,
+      quotedSticker,
+      rawSticker,
+      webpImg: img,
+    });
+
+    if (!resolvedAudio.audioMessage && resolvedAudio.exifSoundSha) {
+      steps.mark(`descarga (${(rawSticker.length / 1024).toFixed(0)} KB)`);
+      logLine('WARN', `[ROBAR AUDIO] [${jobTag(msg)}] Sticker con sound-sha256 (${resolvedAudio.exifSoundSha.slice(0, 12)}…) sin audio en cita ni en caché.`);
+      await waitAfterAck(ackPromise, delayPromise);
+      const replySock = activeSock || sock;
+      await sendQueue.enqueue(async () => {
+        const sent = await replySock.sendMessage(
+          jid,
+          {
+            text: `Ese sticker tiene sonido, pero WhatsApp quita el audio al citarlo cuando el bot no lo ha visto antes. Reenvía el sticker con sonido al chat y vuelve a responderle con *${commandName}* para cambiarle el nombre conservando el audio.`,
+          },
+          { quoted: msg }
+        ).catch(() => null);
+        trackSentMessageId(sent?.key?.id);
+      });
+      return;
+    }
+
+    let rawAudio = null;
+    if (resolvedAudio.audioMessage) {
+      rawAudio = await downloadBuffer(
+        sock,
+        resolvedAudio.audioKey || qKey,
+        { audioMessage: resolvedAudio.audioMessage }
+      ).catch((err) => {
+        logLine('WARN', `[ROBAR AUDIO] [${jobTag(msg)}] No se pudo descargar el audio del sticker citado (${err?.message || err}); se renombrará sin audio.`);
+        return null;
+      });
+    }
+    steps.mark(`descarga (${((rawSticker.length + (rawAudio ? rawAudio.length : 0)) / 1024).toFixed(0)} KB)`);
+
     let audioResult = null;
     if (rawAudio && rawAudio.length > 0) {
-      const audioMime = String(quotedSticker.audioMessage?.mimetype || '').toLowerCase();
+      const audioMime = String(resolvedAudio.audioMessage?.mimetype || '').toLowerCase();
       const isOgg = rawAudio.subarray(0, 4).toString('ascii') === 'OggS' || audioMime.includes('ogg') || audioMime.includes('opus');
       if (isOgg && (CONFIG.audioHardLimitBytes <= 0 || rawAudio.length <= CONFIG.audioHardLimitBytes)) {
         audioResult = {
           buffer: rawAudio,
-          duration: Math.max(1, Number(quotedSticker.audioMessage?.seconds) || 1),
+          duration: Math.max(1, Number(resolvedAudio.audioMessage?.seconds) || 1),
           bitrateKbps: 'orig',
         };
       } else {
@@ -7389,6 +7695,7 @@ async function init() {
 
   await loadAllowedGroups();
   await loadBlackBarsChats();
+  await loadAudioStickersCache();
   await pruneIgnoredGroupSenderKeys();
   registerShutdownHandlers();
 
