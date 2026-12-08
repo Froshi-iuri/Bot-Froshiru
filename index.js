@@ -508,8 +508,8 @@ function buildPositionedCommands(prefix, extraSpec, labelPrefix, includeBase = f
   return map;
 }
 
-// /s1–/s7: stickers con audio (altos FPS con rescate automático < 1 MiB)
-const COMMANDS = buildPositionedCommands('s', {}, 'cuadrado');
+// /s y /s1–/s7: stickers automáticos (imagen/sticker estático, video/GIF sin audio o con audio)
+const COMMANDS = buildPositionedCommands('s', {}, 'cuadrado', true);
 COMMANDS['/s2'].label = 'completo';
 
 // /largo1–/largo7, /medio1–/medio7 y /nitido1–/nitido7: compresión extrema (< 1 MiB) para videos largos
@@ -544,18 +544,18 @@ const MENU_SECTIONS = [
     key: 'sonido',
     aliases: ['sonido', 'stickers', 'sticker', 'audio', 'video', 'videos'],
     lines: (p) => [
-      '🔊 *Stickers con sonido*',
-      'Envía un video con el comando en la descripción, o *responde* a un video con el comando.',
-      `▸ *${p}s1* — sticker del video con su audio`,
+      '✨ *Stickers automáticos (foto, sticker, GIF o video, con o sin sonido)*',
+      'Envía una imagen o video con el comando en la descripción, o *responde* a una foto, sticker, GIF o video.',
+      `▸ *${p}s* (o *${p}s1*) — sticker automático: respeta si es quieto, animado o con sonido`,
       `▸ *${p}largo* — para videos largos`,
       `▸ *${p}nitido* — video largo, pero más nítido`,
       `▸ *${p}medio* — punto medio entre los dos`,
-      `▸ *${p}loop 10* — repite 10 s del video con el audio completo`,
-      `▸ *${p}fijo* — imagen quieta con la canción completa`,
+      `▸ *${p}loop 10* — repite 10 s del video (con audio completo si trae)`,
+      `▸ *${p}fijo* — imagen quieta (con la canción completa si trae)`,
       '',
       '📐 *Encuadre:* agrega un número al comando',
       '1 centro · 2 completo · 3 y 4 arriba · 5 y 6 abajo · 7 vertical',
-      `_Ejemplo: ${p}s2 usa el video completo, sin recortar_`,
+      `_Ejemplo: ${p}s2 usa el video o foto completo, sin recortar_`,
     ],
   },
   {
@@ -1383,6 +1383,7 @@ function extractCommandText(content) {
     content.extendedTextMessage?.text ||
     content.imageMessage?.caption ||
     content.videoMessage?.caption ||
+    content.documentMessage?.caption ||
     ''
   ).trim();
 }
@@ -1392,6 +1393,7 @@ function getQuotedContext(content) {
     content?.extendedTextMessage?.contextInfo ||
     content?.imageMessage?.contextInfo ||
     content?.videoMessage?.contextInfo ||
+    content?.documentMessage?.contextInfo ||
     null;
 
   if (!ctx?.quotedMessage) return null;
@@ -2861,18 +2863,26 @@ async function convertAudioToAdaptiveOggOpus(inputPath, wavPath, outputPath, max
 
 async function convertImageToWebp(inputPath, outputPath, commandSpec) {
   const vf = buildVisualFilter(commandSpec, 512);
-  await runFfmpeg([
-    '-y',
-    '-i', inputPath,
-    '-vf', vf,
-    '-c:v', 'libwebp',
-    '-lossless', '0',
-    '-q:v', String(WEBP_TUNING.staticQuality),
-    '-frames:v', '1',
-    outputPath,
-  ]);
+  const qualities = [WEBP_TUNING.staticQuality, ...[65, 50, 35].filter((q) => q < WEBP_TUNING.staticQuality)];
+  let buffer = null;
+  for (let i = 0; i < qualities.length; i += 1) {
+    await runFfmpeg([
+      '-y',
+      '-i', inputPath,
+      '-vf', vf,
+      '-c:v', 'libwebp',
+      '-lossless', '0',
+      '-q:v', String(qualities[i]),
+      '-frames:v', '1',
+      outputPath,
+    ]);
+    buffer = await fs.readFile(outputPath);
+    if (!(CONFIG.maxWebpBytes > 0 && buffer.length > CONFIG.maxWebpBytes)) {
+      break;
+    }
+  }
   return {
-    buffer: await fs.readFile(outputPath),
+    buffer,
     width: 512,
     height: 512,
   };
@@ -3367,7 +3377,7 @@ async function addStickerExif(webpBuffer, packName, authorName, soundSha256 = nu
     // Vacíos = el sticker sale sin nombre de paquete ni autor
     ...(packName ? { 'sticker-pack-name': packName } : {}),
     ...(authorName ? { 'sticker-pack-publisher': authorName } : {}),
-    emojis: ['🔊'],
+    emojis: soundSha256 ? ['🔊'] : ['✨'],
   };
   // WhatsApp Android lee "sound-sha256" del EXIF para guardar el sticker con su sonido (favoritos).
   // Si falta, al guardarlo tiene que crear una copia del sticker y, si eso falla, lo guarda sin sonido.
@@ -3804,8 +3814,32 @@ function formatVisualLogInfo(webpResult) {
   return `${webpResult.width}x${webpResult.height} @ ${webpResult.fps}fps, q${webpResult.quality}${loopTag}, ${webpResult.passes}p`;
 }
 
+function documentMime(doc) {
+  return String(doc?.mimetype || '').split(';')[0].trim().toLowerCase();
+}
+
+function isAudioDocument(doc) {
+  return documentMime(doc).startsWith('audio/');
+}
+
+function isVideoDocument(doc) {
+  const mime = documentMime(doc);
+  return mime.startsWith('video/') || mime === 'image/gif';
+}
+
+function isWebpDocument(doc) {
+  return documentMime(doc) === 'image/webp';
+}
+
+function isRasterImageDocument(doc) {
+  const mime = documentMime(doc);
+  return mime.startsWith('image/') && !mime.includes('svg') && mime !== 'image/gif' && mime !== 'image/webp';
+}
+
 function resolveMediaSources(msg, content) {
   const quoted = getQuotedContext(content);
+  const qKey = buildQuotedKey(msg, quoted);
+  const quotedMsg = quoted?.quotedMessage || null;
 
   if (content.videoMessage) {
     return {
@@ -3815,38 +3849,110 @@ function resolveMediaSources(msg, content) {
     };
   }
 
-  if (quoted?.quotedMessage?.videoMessage && !content.imageMessage) {
-    const qKey = buildQuotedKey(msg, quoted);
+  if (content.documentMessage && isVideoDocument(content.documentMessage)) {
     return {
       mode: 'video',
-      visualSource: { key: qKey, message: { videoMessage: quoted.quotedMessage.videoMessage } },
-      audioSource: { key: qKey, message: { videoMessage: quoted.quotedMessage.videoMessage } },
+      visualSource: { key: msg.key, message: { documentMessage: content.documentMessage } },
+      audioSource: { key: msg.key, message: { documentMessage: content.documentMessage } },
     };
   }
 
-  if (content.imageMessage && quoted?.quotedMessage) {
-    const qKey = buildQuotedKey(msg, quoted);
-    if (quoted.quotedMessage.audioMessage) {
+  if (content.documentMessage && isWebpDocument(content.documentMessage)) {
+    return {
+      mode: 'sticker',
+      visualSource: { key: msg.key, message: { documentMessage: content.documentMessage } },
+      audioSource: null,
+    };
+  }
+
+  const directImageSource = content.imageMessage
+    ? { key: msg.key, message: { imageMessage: content.imageMessage } }
+    : (content.documentMessage && isRasterImageDocument(content.documentMessage)
+      ? { key: msg.key, message: { documentMessage: content.documentMessage } }
+      : null);
+
+  if (directImageSource) {
+    if (quotedMsg?.audioMessage) {
       return {
         mode: 'image+audio',
-        visualSource: { key: msg.key, message: { imageMessage: content.imageMessage } },
-        audioSource: { key: qKey, message: { audioMessage: quoted.quotedMessage.audioMessage } },
+        visualSource: directImageSource,
+        audioSource: { key: qKey, message: { audioMessage: quotedMsg.audioMessage } },
       };
     }
-    if (quoted.quotedMessage.documentMessage?.mimetype?.toLowerCase().startsWith('audio/')) {
+    if (isAudioDocument(quotedMsg?.documentMessage)) {
       return {
         mode: 'image+audio',
-        visualSource: { key: msg.key, message: { imageMessage: content.imageMessage } },
-        audioSource: { key: qKey, message: { documentMessage: quoted.quotedMessage.documentMessage } },
+        visualSource: directImageSource,
+        audioSource: { key: qKey, message: { documentMessage: quotedMsg.documentMessage } },
       };
     }
-    if (quoted.quotedMessage.videoMessage) {
+    if (quotedMsg?.videoMessage) {
       return {
         mode: 'image+audio',
-        visualSource: { key: msg.key, message: { imageMessage: content.imageMessage } },
-        audioSource: { key: qKey, message: { videoMessage: quoted.quotedMessage.videoMessage } },
+        visualSource: directImageSource,
+        audioSource: { key: qKey, message: { videoMessage: quotedMsg.videoMessage } },
       };
     }
+    if (isVideoDocument(quotedMsg?.documentMessage)) {
+      return {
+        mode: 'image+audio',
+        visualSource: directImageSource,
+        audioSource: { key: qKey, message: { documentMessage: quotedMsg.documentMessage } },
+      };
+    }
+    return {
+      mode: 'image',
+      visualSource: directImageSource,
+    };
+  }
+
+  if (quotedMsg?.videoMessage) {
+    return {
+      mode: 'video',
+      visualSource: { key: qKey, message: { videoMessage: quotedMsg.videoMessage } },
+      audioSource: { key: qKey, message: { videoMessage: quotedMsg.videoMessage } },
+    };
+  }
+
+  if (isVideoDocument(quotedMsg?.documentMessage)) {
+    return {
+      mode: 'video',
+      visualSource: { key: qKey, message: { documentMessage: quotedMsg.documentMessage } },
+      audioSource: { key: qKey, message: { documentMessage: quotedMsg.documentMessage } },
+    };
+  }
+
+  if (quotedMsg?.imageMessage) {
+    return {
+      mode: 'image',
+      visualSource: { key: qKey, message: { imageMessage: quotedMsg.imageMessage } },
+    };
+  }
+
+  if (isRasterImageDocument(quotedMsg?.documentMessage)) {
+    return {
+      mode: 'image',
+      visualSource: { key: qKey, message: { documentMessage: quotedMsg.documentMessage } },
+    };
+  }
+
+  if (isWebpDocument(quotedMsg?.documentMessage)) {
+    return {
+      mode: 'sticker',
+      visualSource: { key: qKey, message: { documentMessage: quotedMsg.documentMessage } },
+      audioSource: null,
+    };
+  }
+
+  const quotedSticker = getStickerFromMessage(quotedMsg);
+  if (quotedSticker) {
+    return {
+      mode: 'sticker',
+      visualSource: { key: qKey, message: { stickerMessage: quotedSticker } },
+      audioSource: quotedSticker.audioMessage
+        ? { key: qKey, message: { audioMessage: quotedSticker.audioMessage } }
+        : null,
+    };
   }
 
   return null;
@@ -3935,6 +4041,20 @@ function resolveStaticStickerAction(msg, content, secondToken) {
       imageSource: content.imageMessage
         ? { key: msg.key, message: { imageMessage: content.imageMessage } }
         : quotedImage,
+    };
+  }
+
+  const quotedSticker = getStickerFromMessage(quoted?.quotedMessage);
+  if (quotedSticker) {
+    return {
+      action: 'sticker',
+      sources: {
+        mode: 'sticker',
+        visualSource: { key: qKey, message: { stickerMessage: quotedSticker } },
+        audioSource: quotedSticker.audioMessage
+          ? { key: qKey, message: { audioMessage: quotedSticker.audioMessage } }
+          : null,
+      },
     };
   }
 
@@ -4123,7 +4243,7 @@ async function handleStickerJob(msg, content, commandName, commandSpec, ackPromi
         sock,
         jid,
         msg,
-        `Usa *${commandName}* de cualquiera de estas formas:\n• Envía o responde a un *video con música* para hacerlo sticker estático con su audio completo.\n• Envía una *imagen con ${commandName}* respondiendo a un *audio, nota de voz o video*.\n• Envía una *imagen sola con ${commandName}* para guardarla como portada permanente y luego responde a cualquier *audio/música* con *${p}fijo* (o a un video con *${p}fijo portada*; usa *${p}fijo borrar* para quitarla).\n\nPosiciones: ${p}fijo o ${p}fijo1 centro | ${p}fijo2 completo | ${p}fijo3 medio-arriba | ${p}fijo4 arriba | ${p}fijo5 medio-abajo | ${p}fijo6 abajo`
+        `Usa *${commandName}* de cualquiera de estas formas:\n• Envía o responde a un *video o sticker* para hacerlo sticker estático (conserva el audio si trae).\n• Envía una *imagen con ${commandName}* respondiendo a un *audio, nota de voz o video*.\n• Envía una *imagen sola con ${commandName}* para guardarla como portada permanente y luego responde a cualquier *audio/música* con *${p}fijo* (o a un video con *${p}fijo portada*; usa *${p}fijo borrar* para quitarla).\n\nPosiciones: ${p}fijo o ${p}fijo1 centro | ${p}fijo2 completo | ${p}fijo3 medio-arriba | ${p}fijo4 arriba | ${p}fijo5 medio-abajo | ${p}fijo6 abajo | ${p}fijo7 vertical 4:5`
       );
       return;
     }
@@ -4132,20 +4252,20 @@ async function handleStickerJob(msg, content, commandName, commandSpec, ackPromi
         sock,
         jid,
         msg,
-        `Usa *${commandName}* enviando o respondiendo a un *video con audio*.\nToma un bucle corto súper fluido (${CONFIG.defaultLoopSeconds}s por defecto) y lo envía con el *audio completo*.\n\nEjemplos:\n• *${p}loop* (${CONFIG.defaultLoopSeconds}s desde el inicio, centro)\n• *${p}loop2 10* (10s completo sin recorte)\n• *${p}loop 0:45* (${CONFIG.defaultLoopSeconds}s empezando en 0:45)\n• *${p}loop1 10 1:15* (10s empezando en 1:15)`
+        `Usa *${commandName}* enviando o respondiendo a un *video o GIF* (con o sin audio).\nToma un bucle corto súper fluido (${CONFIG.defaultLoopSeconds}s por defecto) y mantiene el *audio completo* si el video trae sonido.\n\nEjemplos:\n• *${p}loop* (${CONFIG.defaultLoopSeconds}s desde el inicio, centro)\n• *${p}loop2 10* (10s completo sin recorte)\n• *${p}loop 0:45* (${CONFIG.defaultLoopSeconds}s empezando en 0:45)\n• *${p}loop1 10 1:15* (10s empezando en 1:15)`
       );
       return;
     }
 
     const modesHelp = commandSpec.strategy
       ? `Fluido (< 1 MB): ${p}largo o ${p}largo1 centro | ${p}largo2 completo | ${p}largo3 medio-arriba | ${p}largo4 arriba | ${p}largo5 medio-abajo | ${p}largo6 abajo | ${p}largo7 vertical 4:5\nMedio (< 1 MB): ${p}medio o ${p}medio1..7\nNítido (< 1 MB): ${p}nitido o ${p}nitido1..7 (o ${p}largo1 n)`
-      : `Modos: ${p}s1 centro | ${p}s2 completo | ${p}s3 medio-arriba | ${p}s4 arriba | ${p}s5 medio-abajo | ${p}s6 abajo | ${p}s7 vertical 4:5`;
+      : `Modos: ${p}s o ${p}s1 centro | ${p}s2 completo | ${p}s3 medio-arriba | ${p}s4 arriba | ${p}s5 medio-abajo | ${p}s6 abajo | ${p}s7 vertical 4:5`;
 
     await sendHumanTextReply(
       sock,
       jid,
       msg,
-      `Usa *${commandName}* enviando o respondiendo a un *video con audio*, o envía una *imagen con ${commandName}* respondiendo a un *audio o nota de voz*.\n\n${modesHelp}`
+      `Usa *${commandName}* enviando o respondiendo a una *imagen, sticker, GIF o video* (con o sin audio), o envía una *imagen con ${commandName}* respondiendo a un *audio o nota de voz*.\n\n${modesHelp}`
     );
     return;
   }
@@ -4168,8 +4288,9 @@ async function handleStickerJob(msg, content, commandName, commandSpec, ackPromi
   const steps = createStepTimer();
   try {
     let webpResult;
-    let audioResult;
+    let audioResult = null;
     let isAnimated = false;
+    let alreadyTagged = false;
 
     const wavPath = path.join(jobDir, 'clean.wav');
     const audioPath = path.join(jobDir, 'audio.ogg');
@@ -4181,17 +4302,7 @@ async function handleStickerJob(msg, content, commandName, commandSpec, ackPromi
       await fs.writeFile(videoPath, rawVideo);
       steps.mark(`descarga (${(rawVideo.length / (1024 * 1024)).toFixed(1)} MB)`);
 
-      if (!(await hasAudioStream(videoPath))) {
-        logLine('WARN', `[SIN RESULTADO] [${jobTag(msg)}] ${commandName} -> ${jid} | video sin pista de audio | ${formatJobTiming(msg, startedAt)}`);
-        await waitAfterAck(ackPromise, delayPromise);
-        const sent = await (activeSock || sock).sendMessage(
-          jid,
-          { text: 'Ese video no trae pista de audio.' },
-          { quoted: msg }
-        );
-        trackSentMessageId(sent?.key?.id);
-        return;
-      }
+      const hasAudio = await hasAudioStream(videoPath);
 
       // Primero la pantalla final de TikTok: así la detección de bordes no muestrea esos segundos
       commandSpec = await applyTikTokOutroTrim(commandSpec, videoPath, msg);
@@ -4201,20 +4312,103 @@ async function handleStickerJob(msg, content, commandName, commandSpec, ackPromi
 
       if (commandSpec.strategy === 'static') {
         isAnimated = false;
-        const [webpResult_, audioResult_] = await Promise.all([
-          extractVideoStaticFrameToWebp(videoPath, webpPath, commandSpec),
-          convertAudioToAdaptiveOggOpus(videoPath, wavPath, audioPath, undefined, audioOptions),
-        ]);
-        webpResult = webpResult_;
-        audioResult = audioResult_;
+        if (hasAudio) {
+          const [webpResult_, audioResult_] = await Promise.all([
+            extractVideoStaticFrameToWebp(videoPath, webpPath, commandSpec),
+            convertAudioToAdaptiveOggOpus(videoPath, wavPath, audioPath, undefined, audioOptions),
+          ]);
+          webpResult = webpResult_;
+          audioResult = audioResult_;
+        } else {
+          webpResult = await extractVideoStaticFrameToWebp(videoPath, webpPath, commandSpec);
+        }
       } else {
         isAnimated = true;
-        const [webpResult_, audioResult_] = await Promise.all([
-          convertVideoToAnimatedWebp(videoPath, webpPath, commandSpec),
-          convertAudioToAdaptiveOggOpus(videoPath, wavPath, audioPath, undefined, audioOptions),
-        ]);
-        webpResult = webpResult_;
-        audioResult = audioResult_;
+        if (hasAudio) {
+          const [webpResult_, audioResult_] = await Promise.all([
+            convertVideoToAnimatedWebp(videoPath, webpPath, commandSpec),
+            convertAudioToAdaptiveOggOpus(videoPath, wavPath, audioPath, undefined, audioOptions),
+          ]);
+          webpResult = webpResult_;
+          audioResult = audioResult_;
+        } else {
+          webpResult = await convertVideoToAnimatedWebp(videoPath, webpPath, commandSpec);
+        }
+      }
+    } else if (sources.mode === 'image') {
+      const imgPath = path.join(jobDir, 'input.img');
+      const rawImage = await downloadBuffer(sock, sources.visualSource.key, sources.visualSource.message);
+      await fs.writeFile(imgPath, rawImage);
+      steps.mark(`descarga (${(rawImage.length / (1024 * 1024)).toFixed(1)} MB)`);
+
+      commandSpec = await applyBlackBarTrim(commandSpec, imgPath, msg, { isImage: true });
+      isAnimated = false;
+      webpResult = await convertImageToWebp(imgPath, webpPath, commandSpec);
+    } else if (sources.mode === 'sticker') {
+      const [rawSticker, rawAudio] = await Promise.all([
+        downloadBuffer(sock, sources.visualSource.key, sources.visualSource.message),
+        sources.audioSource
+          ? downloadBuffer(sock, sources.audioSource.key, sources.audioSource.message).catch((err) => {
+            logLine('WARN', `[STICKER AUDIO] [${jobTag(msg)}] No se pudo descargar el audio del sticker citado (${err?.message || err}); se creará sin audio.`);
+            return null;
+          })
+          : Promise.resolve(null),
+      ]);
+      const dlBytes = rawSticker.length + (rawAudio ? rawAudio.length : 0);
+      steps.mark(`descarga (${(dlBytes / (1024 * 1024)).toFixed(1)} MB)`);
+
+      let hasValidAudio = false;
+      const rawAudioPath = path.join(jobDir, 'input.media');
+      if (rawAudio && rawAudio.length > 0) {
+        await fs.writeFile(rawAudioPath, rawAudio);
+        hasValidAudio = await hasAudioStream(rawAudioPath);
+      }
+
+      const frames = await decodeStickerFrames(rawSticker, { animated: true });
+      if (frames.pages <= 1 || commandSpec.strategy === 'static') {
+        const sharp = await getSharp();
+        const pngPath = path.join(jobDir, 'sticker.png');
+        await sharp(frames.data.subarray(0, frames.frameBytes), {
+          raw: { width: frames.width, height: frames.pageHeight, channels: 4 },
+        })
+          .png()
+          .toFile(pngPath);
+
+        commandSpec = await applyBlackBarTrim(commandSpec, pngPath, msg, { isImage: true });
+        isAnimated = false;
+        if (hasValidAudio) {
+          const [webpResult_, audioResult_] = await Promise.all([
+            convertImageToWebp(pngPath, webpPath, commandSpec),
+            convertAudioToAdaptiveOggOpus(rawAudioPath, wavPath, audioPath),
+          ]);
+          webpResult = webpResult_;
+          audioResult = audioResult_;
+        } else {
+          webpResult = await convertImageToWebp(pngPath, webpPath, commandSpec);
+        }
+      } else {
+        isAnimated = true;
+        let soundSha256 = null;
+        if (hasValidAudio) {
+          audioResult = await convertAudioToAdaptiveOggOpus(rawAudioPath, wavPath, audioPath);
+          if (CONFIG.audioHardLimitBytes > 0 && audioResult.buffer.length > CONFIG.audioHardLimitBytes) {
+            logLine('WARN', `[SIN RESULTADO] [${jobTag(msg)}] ${commandName} -> ${jid} | audio supera el límite | ${formatJobTiming(msg, startedAt)}`);
+            await waitAfterAck(ackPromise, delayPromise);
+            const sent = await (activeSock || sock).sendMessage(
+              jid,
+              {
+                text: `El audio supera el límite máximo configurado (${(CONFIG.audioHardLimitBytes / 1024).toFixed(0)} KB) incluso al bitrate mínimo (${(audioResult.buffer.length / 1024).toFixed(0)} KB). Recórtalo un poco e inténtalo de nuevo.`,
+              },
+              { quoted: msg }
+            );
+            trackSentMessageId(sent?.key?.id);
+            return;
+          }
+          soundSha256 = computeSoundSha256(audioResult.buffer);
+        }
+        const { region, fit } = stickerRegionAndFit(frames, commandSpec);
+        webpResult = await buildEditedSticker(frames, region, fit, { soundSha256 });
+        alreadyTagged = true;
       }
     } else if (sources.mode === 'saved-image+audio') {
       const savedCover = await readSavedStaticCover(getCoverOwnerKey(msg));
@@ -4298,7 +4492,7 @@ async function handleStickerJob(msg, content, commandName, commandSpec, ackPromi
       audioResult = audioResult_;
     }
 
-    if (CONFIG.audioHardLimitBytes > 0 && audioResult.buffer.length > CONFIG.audioHardLimitBytes) {
+    if (audioResult && CONFIG.audioHardLimitBytes > 0 && audioResult.buffer.length > CONFIG.audioHardLimitBytes) {
       logLine('WARN', `[SIN RESULTADO] [${jobTag(msg)}] ${commandName} -> ${jid} | audio supera el límite | ${formatJobTiming(msg, startedAt)}`);
       await waitAfterAck(ackPromise, delayPromise);
       const sent = await (activeSock || sock).sendMessage(
@@ -4314,14 +4508,24 @@ async function handleStickerJob(msg, content, commandName, commandSpec, ackPromi
 
     steps.mark('conversión');
     logPassDetails(msg, commandName, webpResult);
-    const taggedWebp = await addStickerExif(webpResult.buffer, CONFIG.packName, CONFIG.authorName, computeSoundSha256(audioResult.buffer));
+    const taggedWebp = alreadyTagged
+      ? webpResult.buffer
+      : await addStickerExif(
+        webpResult.buffer,
+        CONFIG.packName,
+        CONFIG.authorName,
+        audioResult ? computeSoundSha256(audioResult.buffer) : null
+      );
 
     if (CONFIG.webpHardLimitBytes > 0 && taggedWebp.length > CONFIG.webpHardLimitBytes) {
       await waitAfterAck(ackPromise, delayPromise);
+      const limitHint = isAnimated
+        ? ` Prueba con *${p}loop* (bucle corto fluido) o *${p}fijo* (imagen estática).`
+        : '';
       const sent = await (activeSock || sock).sendMessage(
         jid,
         {
-          text: `El sticker animado superó el límite configurado (${(CONFIG.webpHardLimitBytes / 1024).toFixed(0)} KB; salió en ${(taggedWebp.length / 1024).toFixed(0)} KB) incluso con compresión máxima. Prueba con *${p}loop* (bucle corto fluido + audio completo) o *${p}fijo* (imagen estática + audio completo).`,
+          text: `El sticker ${isAnimated ? 'animado ' : ''}superó el límite configurado (${(CONFIG.webpHardLimitBytes / 1024).toFixed(0)} KB; salió en ${(taggedWebp.length / 1024).toFixed(0)} KB) incluso con compresión máxima.${limitHint}`,
         },
         { quoted: msg }
       );
@@ -4334,28 +4538,51 @@ async function handleStickerJob(msg, content, commandName, commandSpec, ackPromi
     steps.mark('espera anti-ban');
 
     const sendSock = (await waitForActiveSock()) || sock;
-    await sendQueue.enqueue(() => sendAudioSticker(sendSock, jid, msg, {
-      webpBuffer: taggedWebp,
-      audioBuffer: audioResult.buffer,
-      durationSeconds: audioResult.duration,
-      isAnimated,
-      width: webpResult.width,
-      height: webpResult.height,
-    }));
+    if (audioResult) {
+      await sendQueue.enqueue(() => sendAudioSticker(sendSock, jid, msg, {
+        webpBuffer: taggedWebp,
+        audioBuffer: audioResult.buffer,
+        durationSeconds: audioResult.duration,
+        isAnimated,
+        width: webpResult.width,
+        height: webpResult.height,
+      }));
+    } else {
+      await sendQueue.enqueue(() => sendPlainSticker(sendSock, jid, msg, {
+        webpBuffer: taggedWebp,
+        isAnimated,
+        width: webpResult.width,
+        height: webpResult.height,
+      }));
+    }
     steps.mark('envío');
 
-    logLine(
-      'INFO',
-      `[OK] [${jobTag(msg)}] ${commandName} (${commandSpec.label}) -> ${jid} | audio ${audioResult.duration.toFixed(1)}s | WebP ${(taggedWebp.length / 1024).toFixed(0)} KB (${formatVisualLogInfo(webpResult)}) | Audio ${(audioResult.buffer.length / 1024).toFixed(0)} KB (${audioResult.bitrateKbps}k) | ${formatJobTiming(msg, startedAt)} | ${steps}`
-    );
+    if (audioResult) {
+      logLine(
+        'INFO',
+        `[OK] [${jobTag(msg)}] ${commandName} (${commandSpec.label}) -> ${jid} | audio ${audioResult.duration.toFixed(1)}s | WebP ${(taggedWebp.length / 1024).toFixed(0)} KB (${formatVisualLogInfo(webpResult)}) | Audio ${(audioResult.buffer.length / 1024).toFixed(0)} KB (${audioResult.bitrateKbps}k) | ${formatJobTiming(msg, startedAt)} | ${steps}`
+      );
+    } else {
+      logLine(
+        'INFO',
+        `[OK] [${jobTag(msg)}] ${commandName} (${commandSpec.label}) -> ${jid} | sin audio (${isAnimated ? 'animado' : 'estático'}) | WebP ${(taggedWebp.length / 1024).toFixed(0)} KB (${formatVisualLogInfo(webpResult)}) | ${formatJobTiming(msg, startedAt)} | ${steps}`
+      );
+    }
   } catch (err) {
-    logLine('ERR', `[STICKER ERROR] [${jobTag(msg)}]`, err?.stack || err?.message || err, `| ${steps}`);
+    const message = err?.message || String(err);
+    let userMsg = 'No pude generar el sticker. Revisa que el archivo no esté corrupto.';
+    if (message === 'STICKER_TOO_HEAVY') {
+      userMsg = `El sticker resultante no entra bajo el límite de ${(CONFIG.webpHardLimitBytes / 1024).toFixed(0)} KB incluso con compresión máxima.`;
+    } else if (message === 'STICKER_TOO_MANY_FRAMES') {
+      userMsg = 'Ese sticker animado es demasiado grande para procesarlo.';
+    }
+    logLine('ERR', `[STICKER ERROR] [${jobTag(msg)}]`, err?.stack || message, `| ${steps}`);
     await waitAfterAck(ackPromise, delayPromise);
     const replySock = activeSock || sock;
     const sent = await replySock
       .sendMessage(
         jid,
-        { text: 'No pude generar el sticker con audio. Revisa que el archivo no esté corrupto.' },
+        { text: userMsg },
         { quoted: msg }
       )
       .catch(() => null);
@@ -4422,61 +4649,53 @@ async function handleTikTokStickerJob(msg, parsed, ackPromise = null) {
     const webpPath = path.join(jobDir, 'sticker.webp');
 
     let webpResult;
-    let audioResult;
+    let audioResult = null;
     let isAnimated = false;
 
     if (media.type === 'slideshow') {
-      if (!(await hasAudioStream(media.audioPath))) {
-        logLine('WARN', `[SIN RESULTADO] [${jobTag(msg)}] ${parsed.commandName} -> ${jid} | TikTok de fotos sin audio | ${formatJobTiming(msg, startedAt)}`);
-        await waitAfterAck(ackPromise, delayPromise);
-        const sent = await (activeSock || sock).sendMessage(
-          jid,
-          { text: 'Ese TikTok de fotos no trae pista de audio válida.' },
-          { quoted: msg }
-        );
-        trackSentMessageId(sent?.key?.id);
-        return;
-      }
+      const hasAudio = Boolean(media.audioPath) && await hasAudioStream(media.audioPath);
       isAnimated = false;
-      const [webpResult_, audioResult_] = await Promise.all([
-        convertImageToWebp(media.imagePath, webpPath, parsed.commandSpec),
-        convertAudioToAdaptiveOggOpus(media.audioPath, wavPath, audioPath),
-      ]);
-      webpResult = webpResult_;
-      audioResult = audioResult_;
-    } else {
-      if (!(await hasAudioStream(media.videoPath))) {
-        logLine('WARN', `[SIN RESULTADO] [${jobTag(msg)}] ${parsed.commandName} -> ${jid} | TikTok sin audio | ${formatJobTiming(msg, startedAt)}`);
-        await waitAfterAck(ackPromise, delayPromise);
-        const sent = await (activeSock || sock).sendMessage(
-          jid,
-          { text: 'Ese video de TikTok no tiene pista de audio.' },
-          { quoted: msg }
-        );
-        trackSentMessageId(sent?.key?.id);
-        return;
-      }
-
-      if (parsed.commandSpec.strategy === 'static') {
-        isAnimated = false;
+      if (hasAudio) {
         const [webpResult_, audioResult_] = await Promise.all([
-          extractVideoStaticFrameToWebp(media.videoPath, webpPath, parsed.commandSpec),
-          convertAudioToAdaptiveOggOpus(media.videoPath, wavPath, audioPath),
+          convertImageToWebp(media.imagePath, webpPath, parsed.commandSpec),
+          convertAudioToAdaptiveOggOpus(media.audioPath, wavPath, audioPath),
         ]);
         webpResult = webpResult_;
         audioResult = audioResult_;
       } else {
+        webpResult = await convertImageToWebp(media.imagePath, webpPath, parsed.commandSpec);
+      }
+    } else {
+      const hasAudio = await hasAudioStream(media.videoPath);
+
+      if (parsed.commandSpec.strategy === 'static') {
+        isAnimated = false;
+        if (hasAudio) {
+          const [webpResult_, audioResult_] = await Promise.all([
+            extractVideoStaticFrameToWebp(media.videoPath, webpPath, parsed.commandSpec),
+            convertAudioToAdaptiveOggOpus(media.videoPath, wavPath, audioPath),
+          ]);
+          webpResult = webpResult_;
+          audioResult = audioResult_;
+        } else {
+          webpResult = await extractVideoStaticFrameToWebp(media.videoPath, webpPath, parsed.commandSpec);
+        }
+      } else {
         isAnimated = true;
-        const [webpResult_, audioResult_] = await Promise.all([
-          convertVideoToAnimatedWebp(media.videoPath, webpPath, parsed.commandSpec),
-          convertAudioToAdaptiveOggOpus(media.videoPath, wavPath, audioPath),
-        ]);
-        webpResult = webpResult_;
-        audioResult = audioResult_;
+        if (hasAudio) {
+          const [webpResult_, audioResult_] = await Promise.all([
+            convertVideoToAnimatedWebp(media.videoPath, webpPath, parsed.commandSpec),
+            convertAudioToAdaptiveOggOpus(media.videoPath, wavPath, audioPath),
+          ]);
+          webpResult = webpResult_;
+          audioResult = audioResult_;
+        } else {
+          webpResult = await convertVideoToAnimatedWebp(media.videoPath, webpPath, parsed.commandSpec);
+        }
       }
     }
 
-    if (CONFIG.audioHardLimitBytes > 0 && audioResult.buffer.length > CONFIG.audioHardLimitBytes) {
+    if (audioResult && CONFIG.audioHardLimitBytes > 0 && audioResult.buffer.length > CONFIG.audioHardLimitBytes) {
       logLine('WARN', `[SIN RESULTADO] [${jobTag(msg)}] ${parsed.commandName} -> ${jid} | audio de TikTok supera el límite | ${formatJobTiming(msg, startedAt)}`);
       await waitAfterAck(ackPromise, delayPromise);
       const sent = await (activeSock || sock).sendMessage(
@@ -4492,7 +4711,12 @@ async function handleTikTokStickerJob(msg, parsed, ackPromise = null) {
 
     steps.mark('conversión');
     logPassDetails(msg, parsed.commandName, webpResult);
-    const taggedWebp = await addStickerExif(webpResult.buffer, CONFIG.packName, CONFIG.authorName, computeSoundSha256(audioResult.buffer));
+    const taggedWebp = await addStickerExif(
+      webpResult.buffer,
+      CONFIG.packName,
+      CONFIG.authorName,
+      audioResult ? computeSoundSha256(audioResult.buffer) : null
+    );
 
     if (CONFIG.webpHardLimitBytes > 0 && taggedWebp.length > CONFIG.webpHardLimitBytes) {
       await waitAfterAck(ackPromise, delayPromise);
@@ -4512,20 +4736,36 @@ async function handleTikTokStickerJob(msg, parsed, ackPromise = null) {
     steps.mark('espera anti-ban');
 
     const sendSock = (await waitForActiveSock()) || sock;
-    await sendQueue.enqueue(() => sendAudioSticker(sendSock, jid, msg, {
-      webpBuffer: taggedWebp,
-      audioBuffer: audioResult.buffer,
-      durationSeconds: audioResult.duration,
-      isAnimated,
-      width: webpResult.width,
-      height: webpResult.height,
-    }));
+    if (audioResult) {
+      await sendQueue.enqueue(() => sendAudioSticker(sendSock, jid, msg, {
+        webpBuffer: taggedWebp,
+        audioBuffer: audioResult.buffer,
+        durationSeconds: audioResult.duration,
+        isAnimated,
+        width: webpResult.width,
+        height: webpResult.height,
+      }));
+    } else {
+      await sendQueue.enqueue(() => sendPlainSticker(sendSock, jid, msg, {
+        webpBuffer: taggedWebp,
+        isAnimated,
+        width: webpResult.width,
+        height: webpResult.height,
+      }));
+    }
     steps.mark('envío');
 
-    logLine(
-      'INFO',
-      `[OK] [${jobTag(msg)}] ${parsed.commandName} (${parsed.commandSpec.label} · ${media.via}) -> ${jid} | audio ${audioResult.duration.toFixed(1)}s | WebP ${(taggedWebp.length / 1024).toFixed(0)} KB (${formatVisualLogInfo(webpResult)}) | Audio ${(audioResult.buffer.length / 1024).toFixed(0)} KB (${audioResult.bitrateKbps}k) | ${formatJobTiming(msg, startedAt)} | ${steps}`
-    );
+    if (audioResult) {
+      logLine(
+        'INFO',
+        `[OK] [${jobTag(msg)}] ${parsed.commandName} (${parsed.commandSpec.label} · ${media.via}) -> ${jid} | audio ${audioResult.duration.toFixed(1)}s | WebP ${(taggedWebp.length / 1024).toFixed(0)} KB (${formatVisualLogInfo(webpResult)}) | Audio ${(audioResult.buffer.length / 1024).toFixed(0)} KB (${audioResult.bitrateKbps}k) | ${formatJobTiming(msg, startedAt)} | ${steps}`
+      );
+    } else {
+      logLine(
+        'INFO',
+        `[OK] [${jobTag(msg)}] ${parsed.commandName} (${parsed.commandSpec.label} · ${media.via}) -> ${jid} | sin audio (${isAnimated ? 'animado' : 'estático'}) | WebP ${(taggedWebp.length / 1024).toFixed(0)} KB (${formatVisualLogInfo(webpResult)}) | ${formatJobTiming(msg, startedAt)} | ${steps}`
+      );
+    }
   } catch (err) {
     logLine('ERR', `[TIKTOK ERROR] [${jobTag(msg)}]`, err?.stack || err?.message || err, `| ${steps}`);
     await waitAfterAck(ackPromise, delayPromise);
@@ -5422,6 +5662,34 @@ function squareRegionFromBox(box, yFactor) {
   };
 }
 
+function portraitRegionFromBox(box, aspectW = 4, aspectH = 5, yFactor = 0.5) {
+  const targetW = Math.max(1, Math.min(box.width, Math.floor((box.height * aspectW) / aspectH)));
+  const targetH = Math.max(1, Math.min(box.height, Math.floor((box.width * aspectH) / aspectW)));
+  return {
+    left: box.left + Math.round((box.width - targetW) / 2),
+    top: box.top + Math.round((box.height - targetH) * yFactor),
+    width: targetW,
+    height: targetH,
+  };
+}
+
+function stickerRegionAndFit(frames, commandSpec) {
+  const box = findStableContentBox(frames, 'transparent');
+  if (commandSpec.mode === 'full') {
+    return { region: box, fit: 'contain' };
+  }
+  if (commandSpec.mode === 'portrait') {
+    return {
+      region: portraitRegionFromBox(box, commandSpec.aspectW || 4, commandSpec.aspectH || 5, commandSpec.yFactor ?? 0.5),
+      fit: 'contain',
+    };
+  }
+  return {
+    region: squareRegionFromBox(box, commandSpec.yFactor ?? 0.5),
+    fit: 'fill',
+  };
+}
+
 async function renderStickerFrames(frames, region, size, fit) {
   const sharp = await getSharp();
   const { data, width, pageHeight, pages, frameBytes } = frames;
@@ -5456,7 +5724,7 @@ async function encodeStickerRaw(raw, size, frames, quality) {
 }
 
 // Recodifica bajando calidad (y escala si es animado) hasta entrar bajo los límites de WhatsApp
-async function buildEditedSticker(frames, region, fit) {
+async function buildEditedSticker(frames, region, fit, { soundSha256 = null } = {}) {
   const animated = frames.pages > 1;
   const hardLimit = CONFIG.webpHardLimitBytes;
   const target = CONFIG.maxWebpBytes > 0 ? CONFIG.maxWebpBytes : hardLimit;
@@ -5480,7 +5748,7 @@ async function buildEditedSticker(frames, region, fit) {
         if (encoded.length > target * 2 && qi + 2 < qualities.length) qi += 1;
         continue;
       }
-      const tagged = await addStickerExif(encoded, CONFIG.packName, CONFIG.authorName);
+      const tagged = await addStickerExif(encoded, CONFIG.packName, CONFIG.authorName, soundSha256);
       if (hardLimit > 0 && tagged.length > hardLimit) {
         if (!smallest || tagged.length < smallest) smallest = tagged.length;
         continue;

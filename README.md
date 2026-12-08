@@ -134,11 +134,11 @@ Escribe los comandos en el chat. Funcionan con cualquiera de los prefijos `/`, `
 
 ### Cómo pedir un sticker
 
-- Envía un **video** (o GIF) con el comando escrito en la descripción, **o**
-- **Responde** a un video con el comando, **o**
+- Envía una **imagen**, **video**, **GIF** o documento multimedia con el comando en la descripción, **o**
+- **Responde** a una foto, sticker (quieto, animado o con sonido), GIF o video con el comando, **o**
 - Envía una **imagen** con el comando **respondiendo a un audio**, nota de voz o video (la imagen queda de fondo y suena ese audio).
 
-El sticker sale con el sonido del video. WhatsApp limita cada sticker a 1 MB, así que el bot ajusta solo la resolución, los fps y la calidad para que entre.
+El bot detecta el tipo automáticamente: si envías una foto o sticker sin movimiento, crea un sticker estático; si envías un GIF o video sin audio, crea un sticker animado sin audio; si trae audio (video o imagen+audio), lo crea con sonido. WhatsApp limita cada sticker a 1 MB, así que el bot ajusta solo la resolución, los fps y la calidad para que entre.
 
 ### Encuadre (el número al final del comando)
 
@@ -152,13 +152,13 @@ El sticker sale con el sonido del video. WhatsApp limita cada sticker a 1 MB, as
 | **6** | Cuadrado, recorta abajo |
 | **7** | Vertical 4:5 (recorta el centro a 4:5 y lo deja dentro del sticker) |
 
-Ejemplos: `/s2` usa el video completo; `/largo4` recorta la parte de arriba; `/s7` deja el video vertical.
+Ejemplos: `/s` o `/s1` recorta el centro; `/s2` usa el video o foto completo; `/largo4` recorta la parte de arriba; `/s7` deja el video vertical.
 
-### Stickers con audio
+### Stickers automáticos (`/s`, `/largo`, `/medio`, `/nitido`, `/loop`, `/fijo`)
 
 | Comando | Para qué | Ejemplo |
 |---|---|---|
-| `/s1` … `/s7` | Clips cortos. Prioriza la fluidez (muchos fps) | `/s1` |
+| `/s`, `/s1` … `/s7` | Automático: foto/sticker quieto, video/GIF sin audio o video/imagen con audio | `/s`, `/s2` |
 | `/largo`, `/largo1` … `/largo7` | Videos largos, fluido (menos resolución, más fps) | `/largo2` |
 | `/medio`, `/medio1` … `/medio7` | Videos largos, punto medio entre fluidez y nitidez | `/medio` |
 | `/nitido`, `/nitido1` … `/nitido7` | Videos largos, prioriza la nitidez (también vale `/nítido`) | `/nitido7` |
