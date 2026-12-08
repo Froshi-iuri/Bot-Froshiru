@@ -2042,6 +2042,29 @@ async function probeVideo(filePath) {
   };
 }
 
+function isChannelLayoutError(err) {
+  return /channel layout|auto_aresample/i.test(String(err?.message || err || ''));
+}
+
+function withIgnoreChannelLayout(args) {
+  const idx = args.indexOf('-i');
+  if (idx === -1) return args;
+  return [...args.slice(0, idx), '-guess_layout_max', '0', ...args.slice(idx)];
+}
+
+async function runFfmpegChannelLayoutSafe(args, { extraFallbackArgs = [], ...options } = {}) {
+  try {
+    await runFfmpeg(args, options);
+  } catch (err) {
+    if (!isChannelLayoutError(err)) throw err;
+    const base = withIgnoreChannelLayout(args);
+    const fallbackArgs = extraFallbackArgs.length > 0 && base.length > 0
+      ? [...base.slice(0, -1), ...extraFallbackArgs, base[base.length - 1]]
+      : base;
+    await runFfmpeg(fallbackArgs, options);
+  }
+}
+
 async function prepareVideoForWhatsApp(inputPath, jobDir) {
   const stat = await fs.stat(inputPath);
   const maxBytes = CONFIG.downloadMaxSendSizeMb * 1024 * 1024;
@@ -2109,7 +2132,7 @@ async function prepareVideoForWhatsApp(inputPath, jobDir) {
 
   ffmpegArgs.push(readyPath);
   // Prioridad baja: una recodificación larga no frena a los stickers que se estén creando
-  await runFfmpeg(ffmpegArgs, { lowPriority: true });
+  await runFfmpegChannelLayoutSafe(ffmpegArgs, { lowPriority: true, extraFallbackArgs: ['-ac', '2'] });
 
   const finalStat = await fs.stat(readyPath);
   if (finalStat.size > maxBytes) {
@@ -2302,7 +2325,7 @@ async function cropVideoMedia(inputPath, jobDir, commandSpec) {
   const copyAudio = info.audioCodec === 'aac' || info.audioCodec === 'mp3';
   const audioArgs = copyAudio ? ['-c:a', 'copy'] : ['-c:a', 'aac', '-b:a', '128k'];
 
-  await runFfmpeg([
+  const cropArgs = [
     '-y',
     '-i', inputPath,
     '-vf', vf,
@@ -2319,7 +2342,12 @@ async function cropVideoMedia(inputPath, jobDir, commandSpec) {
     '-max_muxing_queue_size', '1024',
     ...audioArgs,
     outputPath,
-  ]);
+  ];
+  if (copyAudio) {
+    await runFfmpeg(cropArgs);
+  } else {
+    await runFfmpegChannelLayoutSafe(cropArgs);
+  }
 
   const [buffer, { width, height }, duration, jpegThumbnail] = await Promise.all([
     fs.readFile(outputPath),
@@ -2775,7 +2803,7 @@ function buildVisualFilter(commandSpec, size, fps = null, options = {}) {
 async function convertAudioToAdaptiveOggOpus(inputPath, wavPath, outputPath, maxBytes = CONFIG.maxAudioBytes, { endAt = null } = {}) {
   // Decodificar primero a WAV PCM elimina el start_time negativo de los MP4;
   // si se omite este paso, WhatsApp en Android rechaza la reproducción del audio del sticker.
-  await runFfmpeg([
+  const wavArgs = [
     '-y',
     '-i', inputPath,
     ...(endAt > 0 ? ['-t', endAt.toFixed(3)] : []),
@@ -2787,7 +2815,8 @@ async function convertAudioToAdaptiveOggOpus(inputPath, wavPath, outputPath, max
     '-ar', '48000',
     '-c:a', 'pcm_s16le',
     wavPath,
-  ]);
+  ];
+  await runFfmpegChannelLayoutSafe(wavArgs);
 
   const wavDuration = await getMediaDuration(wavPath);
   // Clips cortos (< ~1m 50s) quedan automáticamente en 64k; clips largos bajan el bitrate
@@ -3362,19 +3391,33 @@ async function addStickerExif(webpBuffer, packName, authorName, soundSha256 = nu
 }
 
 async function downloadBuffer(sock, key, messageObj) {
-  return await withTimeout(
-    downloadMediaMessage(
-      { key, message: messageObj },
-      'buffer',
-      {},
-      {
-        logger,
-        reuploadRequest: sock.updateMediaMessage,
-      }
-    ),
-    CONFIG.mediaDownloadTimeoutMs,
-    'descarga del archivo de WhatsApp'
-  );
+  const maxAttempts = 2;
+  let lastErr;
+  for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
+    try {
+      return await withTimeout(
+        downloadMediaMessage(
+          { key, message: messageObj },
+          'buffer',
+          {},
+          {
+            logger,
+            reuploadRequest: sock.updateMediaMessage,
+          }
+        ),
+        CONFIG.mediaDownloadTimeoutMs,
+        'descarga del archivo de WhatsApp'
+      );
+    } catch (err) {
+      lastErr = err;
+      const msg = String(err?.message || err || '');
+      const nonRetryable = err?.output?.statusCode === 400 || /No valid media URL/i.test(msg);
+      if (attempt >= maxAttempts || nonRetryable) throw err;
+      logLine('WARN', `[DESCARGA] Intento ${attempt}/${maxAttempts} falló (${msg}). Reintentando en 1.5s...`);
+      await sleep(1500);
+    }
+  }
+  throw lastErr;
 }
 
 function uploadOptions(sock) {
@@ -5922,6 +5965,22 @@ async function startBot() {
     resetStallPending();
     // Vigilante de atascos: cuenta lo que entrega WhatsApp (los listeners de Baileys siguen igual)
     sock.ws.on('CB:message', (node) => noteIncomingMessageNode(sock, node));
+    // @rexxhayanasi/elaina-baileys@1.4.7 no registra listener para nodos raíz <status>,
+    // por lo que nunca envía <ack class="status"> y WhatsApp corta la sesión cada 50 min (código 500).
+    sock.ws.on('CB:status', (node) => {
+      if (sock !== activeSock) return;
+      const attrs = node?.attrs;
+      if (!attrs?.id || !attrs?.from) return;
+      const ackAttrs = {
+        id: attrs.id,
+        to: attrs.from,
+        class: 'status',
+      };
+      if (attrs.participant) ackAttrs.participant = attrs.participant;
+      if (attrs.recipient) ackAttrs.recipient = attrs.recipient;
+      if (attrs.type) ackAttrs.type = attrs.type;
+      sock.sendNode({ tag: 'ack', attrs: ackAttrs }).catch(() => {});
+    });
     sock.ev.on('creds.update', saveCreds);
     sock.ev.on('group-participants.update', (update) => {
       if (update?.id) groupMetaCache.del(normalizeGroupJid(update.id));

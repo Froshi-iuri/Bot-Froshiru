@@ -7,7 +7,7 @@ export default {
     // Los números del bot y del dueño NO van aquí: van en el archivo .env (copia .env.example).
     // Nombre del paquete y autor que aparecen al ver la info de los stickers.
     // D\u00E9jalos vac\u00EDos ('') para que no salgan.
-    packName: '',
+    packName: 'Bot de paga',
     authorName: '',
     // Prefijos aceptados al inicio de cada comando (puedes dejar uno o varios y editar sin reiniciar).
     // El primero de la lista se usa como ejemplo principal en /help.
@@ -54,7 +54,7 @@ export default {
   timeouts: {
     // Si un paso se cuelga (red lenta o archivo raro), falla y el bot sigue con los demás pedidos.
     // Descarga del video/imagen desde WhatsApp
-    mediaDownloadTimeoutMs: 60_000,
+    mediaDownloadTimeoutMs: 90_000,
     // Subida del sticker o video a WhatsApp
     mediaUploadTimeoutMs: 120_000,
     // Cada conversión con FFmpeg
