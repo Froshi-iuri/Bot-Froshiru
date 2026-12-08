@@ -2313,6 +2313,25 @@ function withIgnoreChannelLayout(args) {
   return [...args.slice(0, idx), '-guess_layout_max', '0', ...args.slice(idx)];
 }
 
+function pickFallbackChannelLayout(err) {
+  const match = String(err?.message || err || '').match(/(\d+)\s+channels/i);
+  const channels = match ? Number.parseInt(match[1], 10) : 2;
+  if (channels === 1) return 'mono';
+  if (channels === 6) return '5.1';
+  return 'stereo';
+}
+
+function withChannelMapFilter(args, layout = 'stereo') {
+  const out = [...args];
+  const afIdx = out.indexOf('-af');
+  if (afIdx !== -1 && afIdx + 1 < out.length) {
+    out[afIdx + 1] = `channelmap=channel_layout=${layout},${out[afIdx + 1]}`;
+    return out;
+  }
+  if (out.length === 0) return out;
+  return [...out.slice(0, -1), '-af', `channelmap=channel_layout=${layout}`, out[out.length - 1]];
+}
+
 async function runFfmpegChannelLayoutSafe(args, { extraFallbackArgs = [], ...options } = {}) {
   try {
     await runFfmpeg(args, options);
@@ -2322,7 +2341,12 @@ async function runFfmpegChannelLayoutSafe(args, { extraFallbackArgs = [], ...opt
     const fallbackArgs = extraFallbackArgs.length > 0 && base.length > 0
       ? [...base.slice(0, -1), ...extraFallbackArgs, base[base.length - 1]]
       : base;
-    await runFfmpeg(fallbackArgs, options);
+    try {
+      await runFfmpeg(fallbackArgs, options);
+    } catch (err2) {
+      if (!isChannelLayoutError(err2)) throw err2;
+      await runFfmpeg(withChannelMapFilter(fallbackArgs, pickFallbackChannelLayout(err2)), options);
+    }
   }
 }
 
@@ -5090,9 +5114,10 @@ async function handleTikTokStickerJob(msg, parsed, ackPromise = null) {
   if (!ackPromise) {
     await sock.sendPresenceUpdate('composing', jid).catch(() => {});
   }
-  const targetDelay = minDelayMs != null && maxDelayMs != null
-    ? randomBetween(minDelayMs, Math.max(minDelayMs, maxDelayMs))
-    : randomBetween(CONFIG.minReplyDelayMs, CONFIG.minReplyDelayMs + CONFIG.extraRandomDelayMs);
+  const targetDelay = randomBetween(
+    CONFIG.minReplyDelayMs,
+    CONFIG.minReplyDelayMs + CONFIG.extraRandomDelayMs
+  );
   const delayPromise = sleep(targetDelay);
 
   // Registra este job como activo para el chat (control de presencia 'paused')
@@ -5282,9 +5307,10 @@ async function handleCropMediaJob(msg, content, commandName, commandSpec, ackPro
   if (!ackPromise) {
     await sock.sendPresenceUpdate('composing', jid).catch(() => {});
   }
-  const targetDelay = minDelayMs != null && maxDelayMs != null
-    ? randomBetween(minDelayMs, Math.max(minDelayMs, maxDelayMs))
-    : randomBetween(CONFIG.minReplyDelayMs, CONFIG.minReplyDelayMs + CONFIG.extraRandomDelayMs);
+  const targetDelay = randomBetween(
+    CONFIG.minReplyDelayMs,
+    CONFIG.minReplyDelayMs + CONFIG.extraRandomDelayMs
+  );
   const delayPromise = sleep(targetDelay);
 
   // Registra este job como activo para el chat (control de presencia 'paused')
