@@ -70,6 +70,20 @@ export default {
     // la pantalla final de TikTok (logo + @usuario). El corte se calcula en cada video, no es fijo.
     // Para dejarla en un sticker concreto, agrega -tk0 al comando (ej: /s1-tk0). /tktk no se toca.
     trimTikTokOutro: true,
+
+    // Reacciones con emoji para crear stickers automáticamente (sin mensajes de aviso ni errores).
+    // Los tonos de piel se reconocen solos (ej. 🙏🏻 = 🙏, ☝🏽 = ☝️).
+    reactionTriggers: {
+      enabled: true,
+      // Espera anti-ban (ms) mostrando "escribiendo..." antes de enviar el sticker por reacción
+      minDelayMs: 1200,
+      maxDelayMs: 2200,
+      // Mapa emoji -> comando de sticker
+      emojis: {
+        '🙏': '/s1',
+        '☝️': '/s2',
+      },
+    },
   },
 
   delays: {

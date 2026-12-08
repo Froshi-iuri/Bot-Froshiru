@@ -136,6 +136,7 @@ Escribe los comandos en el chat. Funcionan con cualquiera de los prefijos `/`, `
 
 - Envía una **imagen**, **video**, **GIF** o documento multimedia con el comando en la descripción, **o**
 - **Responde** a una foto, sticker (quieto, animado o con sonido), GIF o video con el comando, **o**
+- **Reacciona** a una foto, video o sticker con **🙏** (equivale a `/s1`, centro) o **☝️** (equivale a `/s2`, completo) para crearlo en silencio sin mensajes de aviso (configurable en `stickers.reactionTriggers` en `bot.config.js`), **o**
 - Envía una **imagen** con el comando **respondiendo a un audio**, nota de voz o video (la imagen queda de fondo y suena ese audio).
 
 El bot detecta el tipo automáticamente: si envías una foto o sticker sin movimiento, crea un sticker estático; si envías un GIF o video sin audio, crea un sticker animado sin audio; si trae audio (video o imagen+audio), lo crea con sonido. WhatsApp limita cada sticker a 1 MB, así que el bot ajusta solo la resolución, los fps y la calidad para que entre.
@@ -242,6 +243,7 @@ En los dos casos puedes **responder** a un mensaje que tenga el enlace escribien
 |---|---|
 | `/r1` … `/r5` | Recorte cuadrado de una imagen, video, GIF o **sticker** (responde al sticker): 1 centro · 2 medio-arriba · 3 arriba · 4 medio-abajo · 5 abajo |
 | `/borde` (o `/sinborde`) | Quita los bordes blancos o transparentes de un sticker o imagen y lo devuelve como sticker |
+| `/robar Nombre` o `/robar Nombre \| Autor` | Cambia el nombre de paquete (y opcionalmente autor) de cualquier sticker citado, conservando animación y sonido (también `/wm`; `/robar \|` los quita) |
 
 ### Utilidad
 
