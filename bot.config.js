@@ -56,7 +56,7 @@ export default {
     // Descarga del video/imagen desde WhatsApp
     mediaDownloadTimeoutMs: 90_000,
     // Subida del sticker o video a WhatsApp
-    mediaUploadTimeoutMs: 120_000,
+    mediaUploadTimeoutMs: 180_000,
     // Cada conversión con FFmpeg
     ffmpegTimeoutMs: 300_000,
     // Reacciones, textos y datos del grupo
@@ -116,9 +116,9 @@ export default {
     // Altura máxima preferida para la descarga (ej: 1080 o 720)
     maxHeight: 1080,
     // Límite máximo de archivo que puede bajar yt-dlp
-    maxDownloadFilesize: '120M',
-    // Peso máximo objetivo del video final a enviar por WhatsApp (en MB)
-    maxSendSizeMb: 60,
+    maxDownloadFilesize: '150M',
+    // Peso máximo objetivo del video final a enviar por WhatsApp (en MB; WhatsApp soporta hasta ~100 MB)
+    maxSendSizeMb: 95,
     // Tiempo máximo de espera para descarga en ms
     timeoutMs: 120_000,
     // Ruta opcional a cookies en formato Netscape (ej: './cookies.txt') por si Instagram o YouTube piden sesión.

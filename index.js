@@ -92,8 +92,8 @@ const DEFAULT_CONFIG = {
   tiktokMaxFilesize: '120M',
   tiktokTimeoutMs: 90_000,
   downloadMaxHeight: 1080,
-  downloadMaxFilesize: '120M',
-  downloadMaxSendSizeMb: 60,
+  downloadMaxFilesize: '150M',
+  downloadMaxSendSizeMb: 95,
   downloadTimeoutMs: 120_000,
   downloadCookiesFile: './cookies.txt',
   // Voz para /brat-voz y compañía (EXPERIMENTAL, con Piper y Kokoro; ver tts/LEEME.md)
@@ -129,7 +129,7 @@ const DEFAULT_CONFIG = {
   maxStickersPerMinuteGlobal: 15,
   // Tiempos límite: un paso colgado (red o archivo raro) falla en vez de frenar al resto
   mediaDownloadTimeoutMs: 60_000,
-  mediaUploadTimeoutMs: 120_000,
+  mediaUploadTimeoutMs: 180_000,
   ffmpegTimeoutMs: 300_000,
   networkOpTimeoutMs: 15_000,
   maxAckWaitMs: 4_000,
@@ -582,6 +582,46 @@ const BORDER_COMMANDS = {
 // /robar y /wm: cambia el nombre de paquete y autor de un sticker existente
 const STEAL_COMMANDS = new Set(['/robar', '/wm']);
 
+// /play / /musica: busca canción precisa y la envía como audio
+const PLAY_COMMANDS = new Set(['/play', '/musica', '/música']);
+
+// /toimg / /tovid: convierte sticker estático a imagen PNG o animado a video MP4
+const TOIMG_COMMANDS = new Set(['/toimg', '/tovid', '/aimg', '/avid']);
+
+// Modos automáticos por usuario o globales por chat (solo dueño/bot para scope === 'chat')
+const AUTO_MODE_TOGGLE_COMMANDS = {
+  '/autodlon': { kind: 'dl', scope: 'user', enabled: true },
+  '/autodl-on': { kind: 'dl', scope: 'user', enabled: true },
+  '/autodloff': { kind: 'dl', scope: 'user', enabled: false },
+  '/autodl-off': { kind: 'dl', scope: 'user', enabled: false },
+  '/autostickeron': { kind: 'sticker', scope: 'user', enabled: true },
+  '/autosticker-on': { kind: 'sticker', scope: 'user', enabled: true },
+  '/autoson': { kind: 'sticker', scope: 'user', enabled: true },
+  '/autos-on': { kind: 'sticker', scope: 'user', enabled: true },
+  '/autostickeroff': { kind: 'sticker', scope: 'user', enabled: false },
+  '/autosticker-off': { kind: 'sticker', scope: 'user', enabled: false },
+  '/autosoff': { kind: 'sticker', scope: 'user', enabled: false },
+  '/autos-off': { kind: 'sticker', scope: 'user', enabled: false },
+  '/autodl-all-on': { kind: 'dl', scope: 'chat', enabled: true },
+  '/autodlallon': { kind: 'dl', scope: 'chat', enabled: true },
+  '/autodlglobalon': { kind: 'dl', scope: 'chat', enabled: true },
+  '/autodl-global-on': { kind: 'dl', scope: 'chat', enabled: true },
+  '/autodl-all-off': { kind: 'dl', scope: 'chat', enabled: false },
+  '/autodlalloff': { kind: 'dl', scope: 'chat', enabled: false },
+  '/autodlglobaloff': { kind: 'dl', scope: 'chat', enabled: false },
+  '/autodl-global-off': { kind: 'dl', scope: 'chat', enabled: false },
+  '/autosticker-all-on': { kind: 'sticker', scope: 'chat', enabled: true },
+  '/autostickerallon': { kind: 'sticker', scope: 'chat', enabled: true },
+  '/autosallon': { kind: 'sticker', scope: 'chat', enabled: true },
+  '/autos-all-on': { kind: 'sticker', scope: 'chat', enabled: true },
+  '/autostickerglobalon': { kind: 'sticker', scope: 'chat', enabled: true },
+  '/autosticker-all-off': { kind: 'sticker', scope: 'chat', enabled: false },
+  '/autostickeralloff': { kind: 'sticker', scope: 'chat', enabled: false },
+  '/autosalloff': { kind: 'sticker', scope: 'chat', enabled: false },
+  '/autos-all-off': { kind: 'sticker', scope: 'chat', enabled: false },
+  '/autostickerglobaloff': { kind: 'sticker', scope: 'chat', enabled: false },
+};
+
 // Partes del menú; "/menu texto" (o cualquiera de sus otros nombres) muestra solo esa parte
 const MENU_SECTIONS = [
   {
@@ -597,6 +637,7 @@ const MENU_SECTIONS = [
       `▸ *${p}loop 10* — repite 10 s del video (con audio completo si trae)`,
       `▸ *${p}fijo* — imagen quieta (con la canción completa si trae)`,
       '⚡ *Atajo por reacción:* reacciona con 🙏 (centro) o ☝️ (completo) a una foto, video o sticker',
+      `🤖 *Modo automático (solo para ti):* *${p}autostickeron* / *${p}autostickeroff*`,
       '',
       '📐 *Encuadre:* agrega un número al comando',
       '1 centro · 2 completo · 3 y 4 arriba · 5 y 6 abajo · 7 vertical',
@@ -619,21 +660,24 @@ const MENU_SECTIONS = [
   },
   {
     key: 'enlaces',
-    aliases: ['enlaces', 'enlace', 'links', 'link', 'descargas', 'descargar', 'dl', 'tiktok'],
+    aliases: ['enlaces', 'enlace', 'links', 'link', 'descargas', 'descargar', 'dl', 'tiktok', 'play', 'musica'],
     lines: (p) => [
-      '📥 *Desde un enlace*',
+      '📥 *Desde un enlace o búsqueda*',
       `▸ *${p}tktk enlace* — un TikTok convertido en sticker con sonido`,
       `▸ *${p}dl enlace* — descarga el video (TikTok, YouTube, IG, X, FB…)`,
+      `▸ *${p}play canción* — busca y descarga música en audio`,
+      `🤖 *Modo automático (solo para ti):* *${p}autodlon* / *${p}autodloff*`,
     ],
   },
   {
     key: 'editar',
-    aliases: ['editar', 'recortar', 'recorte', 'extras', 'borde', 'bordes', 'robar', 'wm'],
+    aliases: ['editar', 'recortar', 'recorte', 'extras', 'borde', 'bordes', 'robar', 'wm', 'toimg', 'tovid'],
     lines: (p) => [
       '✂️ *Editar*',
       `▸ *${p}r1* a *${p}r5* — recorta en cuadrado una imagen, video o sticker`,
       `▸ *${p}borde* — quita los bordes blancos de un sticker`,
       `▸ *${p}robar Nombre* o *${p}robar Nombre | Autor* — cambia el paquete/autor de un sticker`,
+      `▸ *${p}toimg* — convierte un sticker en imagen o video`,
       '',
       '🧩 *Extras* (se pegan al final del comando)',
       `▸ *-border* — quita franjas negras _(ej: ${p}s1-border)_`,
@@ -717,7 +761,9 @@ function buildHelpText({ isSelf = false, pushName = '', section = null } = {}) {
       '',
       '🔐 *Solo para el dueño del bot*',
       '▸ *|permiso-on* / *|permiso-off* — activa o desactiva el bot en un grupo',
-      `▸ *${p}borderoff* / *${p}borderon* — quita siempre (o deja) las franjas negras en este chat`
+      `▸ *${p}borderoff* / *${p}borderon* — quita siempre (o deja) las franjas negras en este chat`,
+      `▸ *${p}autodl-all-on* / *${p}autodl-all-off* — auto-descarga para todos en este chat`,
+      `▸ *${p}autosticker-all-on* / *${p}autosticker-all-off* — auto-sticker para todos en este chat`
     );
   }
   return lines.join('\n');
@@ -1237,6 +1283,77 @@ function chatKeyForBlackBars(jid) {
 
 function isBlackBarsAutoTrimChat(jid) {
   return blackBarsOffChats.has(chatKeyForBlackBars(jid));
+}
+
+// ---------- Modos automáticos por chat y por usuario (auto-descarga / auto-sticker) ----------
+const AUTO_CHAT_MODES_PATH = path.resolve('./auto_chat_modes.json');
+const autoDlGlobalChats = new Set();
+const autoDlUserChats = new Set();
+const autoStickerGlobalChats = new Set();
+const autoStickerUserChats = new Set();
+let autoChatModesWriteChain = Promise.resolve();
+
+async function loadAutoChatModes() {
+  try {
+    const parsed = JSON.parse(await fs.readFile(AUTO_CHAT_MODES_PATH, 'utf8'));
+    autoDlGlobalChats.clear();
+    autoDlUserChats.clear();
+    autoStickerGlobalChats.clear();
+    autoStickerUserChats.clear();
+    const fill = (set, arr) => {
+      if (!Array.isArray(arr)) return;
+      for (const item of arr) {
+        if (typeof item === 'string' && item.trim()) set.add(item.trim().toLowerCase());
+      }
+    };
+    fill(autoDlGlobalChats, parsed?.dlChat);
+    fill(autoDlUserChats, parsed?.dlUser);
+    fill(autoStickerGlobalChats, parsed?.stickerChat);
+    fill(autoStickerUserChats, parsed?.stickerUser);
+    logLine(
+      'INFO',
+      `[AUTO-MODO] Cargado: dl(${autoDlGlobalChats.size} chat, ${autoDlUserChats.size} usuario) · sticker(${autoStickerGlobalChats.size} chat, ${autoStickerUserChats.size} usuario).`
+    );
+  } catch (err) {
+    if (err?.code !== 'ENOENT') {
+      logLine('WARN', `[AUTO-MODO WARN] No se pudo leer auto_chat_modes.json (${err?.message || err}).`);
+    }
+  }
+}
+
+function saveAutoChatModes() {
+  autoChatModesWriteChain = autoChatModesWriteChain
+    .catch(() => {})
+    .then(async () => {
+      const tmpPath = `${AUTO_CHAT_MODES_PATH}.tmp`;
+      const payload = {
+        dlChat: [...autoDlGlobalChats].sort(),
+        dlUser: [...autoDlUserChats].sort(),
+        stickerChat: [...autoStickerGlobalChats].sort(),
+        stickerUser: [...autoStickerUserChats].sort(),
+      };
+      await fs.writeFile(tmpPath, `${JSON.stringify(payload, null, 2)}\n`, 'utf8');
+      await fs.rename(tmpPath, AUTO_CHAT_MODES_PATH);
+    });
+  return autoChatModesWriteChain;
+}
+
+function senderKeyForAutoMode(msg, jid) {
+  if (!isGroupJid(jid)) return chatKeyForBlackBars(jid);
+  const rawSender = msg.key?.participant || (msg.key?.fromMe ? activeSock?.user?.id : '') || jid;
+  return (normalizeUserJid(rawSender) || String(rawSender || '')).trim().toLowerCase();
+}
+
+function isAutoModeEnabledForMessage(kind, jid, msg) {
+  const chatKey = chatKeyForBlackBars(jid);
+  const userScopeKey = `${chatKey}::${senderKeyForAutoMode(msg, jid)}`;
+  if (kind === 'dl') {
+    return autoDlGlobalChats.has(chatKey) || autoDlUserChats.has(userScopeKey);
+  }
+  if (kind === 'sticker') {
+    return autoStickerGlobalChats.has(chatKey) || autoStickerUserChats.has(userScopeKey);
+  }
+  return false;
 }
 
 // ---------- Caché persistente de audio-stickers (recupera el audio cuando WhatsApp lo omite al citar) ----------
@@ -3769,6 +3886,20 @@ function buildAckText(commandName, commandSpec, kind, sources, queuePos) {
     return `Recibido (${commandName}). Cambiando nombre del sticker...`;
   }
 
+  if (kind === 'play') {
+    if (queuePos > 1) {
+      return `Recibido (${commandName}). En cola (#${queuePos}), buscando y descargando audio...`;
+    }
+    return `Recibido (${commandName}). Buscando y descargando audio...`;
+  }
+
+  if (kind === 'toimg') {
+    if (queuePos > 1) {
+      return `Recibido (${commandName}). En cola (#${queuePos}), convirtiendo sticker...`;
+    }
+    return `Recibido (${commandName}). Convirtiendo sticker...`;
+  }
+
   const mediaLabel = sources.mediaType === 'video'
     ? (sources.gifPlayback ? 'GIF' : 'video')
     : sources.mediaType === 'sticker' ? 'sticker' : 'imagen';
@@ -3876,7 +4007,8 @@ function scheduleReaction(msg, emoji) {
 function isKnownCommand(cmd) {
   if (!cmd) return false;
   if (['/id', '/gid', ...HELP_COMMANDS, '/brat', '/dl', '/descargar', '/borderon', '/borderoff'].includes(cmd)) return true;
-  if (STEAL_COMMANDS.has(cmd)) return true;
+  if (STEAL_COMMANDS.has(cmd) || PLAY_COMMANDS.has(cmd) || TOIMG_COMMANDS.has(cmd)) return true;
+  if (AUTO_MODE_TOGGLE_COMMANDS[cmd]) return true;
   if (BRAT_VOICE_COMMANDS[cmd] || BRAT_ANIM_COMMANDS.has(cmd)) return true;
   if (/^\/tktk[1-7]?$/.test(cmd) || /^\/loop[1-7]?$/.test(cmd)) return true;
   return Boolean(
@@ -6554,6 +6686,520 @@ async function handleStealStickerJob(msg, content, commandName, stealArgs, ackPr
   }
 }
 
+const PLAY_BAD_KEYWORDS = [
+  'reaction', 'reaccion', 'cover', 'karaoke', 'instrumental', 'slowed',
+  'reverb', 'nightcore', '8d', '1 hour', '10 hours', 'shorts', 'remix',
+  'en vivo', 'live', 'tutorial', 'piano', 'guitar', 'parodia',
+];
+
+function normalizeSearchText(s) {
+  return String(s || '')
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[^a-z0-9\s]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function scorePlayCandidate(entry, query) {
+  if (!entry || typeof entry !== 'object') return -Infinity;
+  if (entry.is_live === true || entry.live_status === 'is_live') return -Infinity;
+
+  const title = String(entry.title || '');
+  const channel = String(entry.channel || entry.uploader || '');
+  const normQuery = normalizeSearchText(query);
+  const normTitle = normalizeSearchText(title);
+  const normChannel = normalizeSearchText(channel);
+  const combined = `${normTitle} ${normChannel}`.trim();
+  const dur = Number(entry.duration) || 0;
+
+  let score = 0;
+
+  const queryWantsLong = /\b(mix|hora|horas|hour|hours|album|live|vivo|concierto|full|podcast|set)\b/.test(normQuery);
+  if (dur > 0 && dur < 25) score -= 60;
+  if (dur > 720 && !queryWantsLong) score -= 80;
+  if (dur >= 90 && dur <= 420) score += 15;
+
+  const queryWords = normQuery.split(' ').filter((w) => w.length >= 2);
+  for (const w of queryWords) {
+    if (combined.includes(w)) score += 20;
+  }
+
+  if (/-\s*topic$/i.test(channel) || /vevo/i.test(channel)) score += 25;
+  if (/official\s+audio/i.test(title)) score += 20;
+  else if (/official\s+(music\s+)?video/i.test(title)) score += 12;
+  if (/\b(letra|lyrics)\b/i.test(title)) score += 8;
+
+  for (const bad of PLAY_BAD_KEYWORDS) {
+    if (!normQuery.includes(bad) && combined.includes(bad)) {
+      score -= 30;
+    }
+  }
+
+  return score;
+}
+
+function resolveEntryUrl(entry) {
+  if (!entry || typeof entry !== 'object') return null;
+  if (typeof entry.webpage_url === 'string' && /^https?:\/\//i.test(entry.webpage_url)) {
+    return entry.webpage_url;
+  }
+  if (typeof entry.url === 'string' && /^https?:\/\//i.test(entry.url)) {
+    return entry.url;
+  }
+  if (typeof entry.id === 'string' && /^[A-Za-z0-9_-]{6,}$/.test(entry.id)) {
+    return `https://www.youtube.com/watch?v=${entry.id}`;
+  }
+  return null;
+}
+
+function pickBestPlayCandidate(entries, query) {
+  if (!Array.isArray(entries) || entries.length === 0) return null;
+  let best = null;
+  let bestScore = -Infinity;
+  let firstValid = null;
+
+  for (const entry of entries) {
+    const url = resolveEntryUrl(entry);
+    if (!url) continue;
+    if (!firstValid) {
+      firstValid = {
+        url,
+        title: String(entry.title || '').trim(),
+        channel: String(entry.channel || entry.uploader || '').trim(),
+        duration: Number(entry.duration) || 0,
+      };
+    }
+    const sc = scorePlayCandidate(entry, query);
+    if (sc > bestScore) {
+      bestScore = sc;
+      best = {
+        url,
+        title: String(entry.title || '').trim(),
+        channel: String(entry.channel || entry.uploader || '').trim(),
+        duration: Number(entry.duration) || 0,
+      };
+    }
+  }
+  return best || firstValid;
+}
+
+async function searchBestAudioTrack(query) {
+  const args = [
+    '--dump-json',
+    '--flat-playlist',
+    '--no-warnings',
+    `ytsearch5:${query}`,
+  ];
+  try {
+    await fs.access(CONFIG.downloadCookiesFile);
+    args.splice(3, 0, '--cookies', CONFIG.downloadCookiesFile);
+  } catch {}
+
+  const { stdout } = await execFileAsync('yt-dlp', args, {
+    timeout: 30_000,
+    maxBuffer: 10 * 1024 * 1024,
+  });
+  const entries = [];
+  for (const line of stdout.split(/\r?\n/)) {
+    const trimmed = line.trim();
+    if (!trimmed) continue;
+    try {
+      entries.push(JSON.parse(trimmed));
+    } catch {}
+  }
+  return pickBestPlayCandidate(entries, query);
+}
+
+async function handlePlayJob(msg, content, commandName, rawQuery, ackPromise = null) {
+  const startedAt = Date.now();
+  await refreshExternalConfig();
+  const sock = await waitForActiveSock();
+  if (!sock) {
+    logLine('WARN', `[DESCARTADO] Sin conexión activa para ${commandName}`);
+    return;
+  }
+
+  const jid = msg.key.remoteJid;
+  const p = parseCommandPrefix(commandName)?.prefix || CONFIG.commandPrefixes[0] || '/';
+  let query = String(rawQuery || '').trim();
+  if (!query) {
+    const quoted = getQuotedContext(content);
+    query = (extractCommandText(quoted?.quotedMessage) || '').trim();
+  }
+
+  if (!ackPromise) {
+    await markMessageReadIfPrivate(sock, msg);
+  }
+
+  if (!query) {
+    await sendQueue.enqueue(() => sendHumanTextReply(
+      sock,
+      jid,
+      msg,
+      `Usa *${p}play nombre de la canción* (o pega un enlace).\nEjemplo: *${p}play bad bunny dtmf*`
+    ));
+    return;
+  }
+
+  const targetDelay = randomBetween(
+    CONFIG.minReplyDelayMs,
+    CONFIG.minReplyDelayMs + CONFIG.extraRandomDelayMs
+  );
+  const delayPromise = sleep(targetDelay);
+  activeJobsByChat.set(jid, (activeJobsByChat.get(jid) || 0) + 1);
+
+  const jobDir = path.join(CONFIG.tempRoot, crypto.randomUUID());
+  await fs.mkdir(jobDir, { recursive: true });
+  const steps = createStepTimer();
+
+  try {
+    const directUrlMatch = query.match(/https?:\/\/[^\s<>"'()]+/i);
+    let track = null;
+    let targetUrl = null;
+    if (directUrlMatch) {
+      targetUrl = cleanTrailingPunctuation(directUrlMatch[0]);
+    } else {
+      track = await searchBestAudioTrack(query);
+      if (!track?.url) {
+        await waitAfterAck(ackPromise, delayPromise);
+        await sendQueue.enqueue(() => sendHumanTextReply(
+          activeSock || sock,
+          jid,
+          msg,
+          `No encontré resultados para *${query}*.`
+        ));
+        return;
+      }
+      targetUrl = track.url;
+      steps.mark('búsqueda');
+    }
+
+    if (track?.duration > 900) {
+      await waitAfterAck(ackPromise, delayPromise);
+      await sendQueue.enqueue(() => sendHumanTextReply(
+        activeSock || sock,
+        jid,
+        msg,
+        `La canción encontrada dura ${formatClockTime(track.duration)} (máximo 15 min).`
+      ));
+      return;
+    }
+
+    const ytArgs = [
+      '--no-playlist',
+      '--no-warnings',
+      '-f', 'bestaudio[ext=m4a]/bestaudio',
+      '--extract-audio',
+      '--audio-format', 'mp3',
+      '--audio-quality', '192K',
+      '--max-filesize', '25M',
+      '-o', path.join(jobDir, 'track.%(ext)s'),
+      targetUrl,
+    ];
+    try {
+      await fs.access(CONFIG.downloadCookiesFile);
+      ytArgs.splice(2, 0, '--cookies', CONFIG.downloadCookiesFile);
+    } catch {}
+
+    await execFileAsync('yt-dlp', ytArgs, {
+      timeout: CONFIG.downloadTimeoutMs,
+      maxBuffer: 10 * 1024 * 1024,
+    });
+
+    const files = await fs.readdir(jobDir);
+    const audioFile = files.find((f) => /^track\.(mp3|m4a|opus|ogg)$/i.test(f));
+    if (!audioFile) {
+      throw new Error('NO_PLAY_AUDIO_FILE');
+    }
+    const audioFilePath = path.join(jobDir, audioFile);
+    const mp3Buffer = await fs.readFile(audioFilePath);
+    if (mp3Buffer.length > 25 * 1024 * 1024) {
+      throw new Error('PLAY_TOO_HEAVY');
+    }
+    const durationSec = track?.duration > 0 ? track.duration : await getMediaDuration(audioFilePath);
+    const mime = audioFile.toLowerCase().endsWith('.mp3')
+      ? 'audio/mpeg'
+      : (audioFile.toLowerCase().endsWith('.m4a') ? 'audio/mp4' : 'audio/ogg; codecs=opus');
+    steps.mark(`descarga (${(mp3Buffer.length / (1024 * 1024)).toFixed(1)} MB)`);
+
+    await waitAfterAck(ackPromise, delayPromise);
+    steps.mark('espera anti-ban');
+
+    const sendSock = (await waitForActiveSock()) || sock;
+    if (isGroupJid(jid)) {
+      await warmGroupMetadata(sendSock, jid).catch(() => {});
+    }
+
+    const uploaded = await prepareWAMessageMedia(
+      { audio: mp3Buffer, mimetype: mime, ptt: false },
+      uploadOptions(sendSock)
+    );
+    steps.mark('subida');
+
+    const titleText = track?.title
+      ? `🎵 *${track.title}*${track.channel ? ` — ${track.channel}` : ''}${durationSec ? ` (${formatClockTime(durationSec)})` : ''}`
+      : null;
+    const audioWaMsg = generateWAMessageFromContent(
+      jid,
+      {
+        audioMessage: {
+          ...uploaded.audioMessage,
+          mimetype: mime,
+          ptt: false,
+          seconds: Math.max(1, Math.round(durationSec || 1)),
+        },
+      },
+      { userJid: sendSock.user.id, ...(CONFIG.quoteReply ? { quoted: msg } : {}) }
+    );
+
+    await sendQueue.enqueue(async () => {
+      if (titleText) {
+        const sentInfo = await sendSock.sendMessage(jid, { text: titleText }, { quoted: msg }).catch(() => null);
+        trackSentMessageId(sentInfo?.key?.id);
+      }
+      trackSentMessageId(audioWaMsg.key.id);
+      await sendSock.relayMessage(jid, audioWaMsg.message, { messageId: audioWaMsg.key.id });
+    });
+    steps.mark('envío');
+
+    logLine(
+      'INFO',
+      `[OK] [${jobTag(msg)}] ${commandName} ("${track?.title || query}") -> ${jid} | ${(mp3Buffer.length / (1024 * 1024)).toFixed(1)} MB | ${formatJobTiming(msg, startedAt)} | ${steps}`
+    );
+  } catch (err) {
+    const m = String(err?.message || err || '');
+    let userMsg = 'No pude descargar esa canción. Prueba con otro nombre o enlace.';
+    if (m === 'PLAY_TOO_HEAVY' || /max-filesize|File is larger/i.test(m)) {
+      userMsg = 'El audio supera el límite de 25 MB.';
+    } else if (/Sign in to confirm|age|private|unavailable/i.test(m)) {
+      userMsg = 'Ese video o audio está restringido o no disponible.';
+    }
+    logLine('ERR', `[PLAY ERROR] [${jobTag(msg)}]`, err?.stack || m, `| ${steps}`);
+    await waitAfterAck(ackPromise, delayPromise);
+    const replySock = activeSock || sock;
+    await sendQueue.enqueue(async () => {
+      const sent = await replySock.sendMessage(jid, { text: userMsg }, { quoted: msg }).catch(() => null);
+      trackSentMessageId(sent?.key?.id);
+    });
+  } finally {
+    const current = activeJobsByChat.get(jid) || 1;
+    const next = current - 1;
+    if (next <= 0) {
+      activeJobsByChat.delete(jid);
+      await (activeSock || sock).sendPresenceUpdate('paused', jid).catch(() => {});
+    } else {
+      activeJobsByChat.set(jid, next);
+    }
+    await fs.rm(jobDir, { recursive: true, force: true }).catch(() => {});
+  }
+}
+
+async function handleToImgJob(msg, content, commandName, ackPromise = null) {
+  const startedAt = Date.now();
+  await refreshExternalConfig();
+  const sock = await waitForActiveSock();
+  if (!sock) {
+    logLine('WARN', `[DESCARTADO] Sin conexión activa para ${commandName}`);
+    return;
+  }
+
+  const jid = msg.key.remoteJid;
+  const p = parseCommandPrefix(commandName)?.prefix || CONFIG.commandPrefixes[0] || '/';
+  const quoted = getQuotedContext(content);
+  const qKey = buildQuotedKey(msg, quoted);
+  const quotedSticker = getStickerFromMessage(quoted?.quotedMessage);
+
+  if (!ackPromise) {
+    await markMessageReadIfPrivate(sock, msg);
+  }
+
+  if (!quotedSticker) {
+    await sendQueue.enqueue(() => sendHumanTextReply(
+      sock,
+      jid,
+      msg,
+      `Responde a un *sticker* (quieto, animado o con sonido) con *${p}toimg* para convertirlo en imagen o video.`
+    ));
+    return;
+  }
+
+  if (!ackPromise) {
+    await sock.sendPresenceUpdate('composing', jid).catch(() => {});
+  }
+  const delayPromise = sleep(randomBetween(
+    CONFIG.minReplyDelayMs,
+    CONFIG.minReplyDelayMs + CONFIG.extraRandomDelayMs
+  ));
+  activeJobsByChat.set(jid, (activeJobsByChat.get(jid) || 0) + 1);
+
+  const jobDir = path.join(CONFIG.tempRoot, crypto.randomUUID());
+  await fs.mkdir(jobDir, { recursive: true });
+  const steps = createStepTimer();
+
+  try {
+    const rawSticker = await downloadBuffer(sock, qKey, { stickerMessage: quotedSticker });
+    steps.mark(`descarga (${(rawSticker.length / 1024).toFixed(0)} KB)`);
+
+    const frames = await decodeStickerFrames(rawSticker, { animated: true });
+    const sharp = await getSharp();
+
+    if (frames.pages <= 1) {
+      const pngBuffer = await sharp(rawSticker).png().toBuffer();
+      steps.mark('PNG');
+
+      await waitAfterAck(ackPromise, delayPromise);
+      steps.mark('espera anti-ban');
+
+      const sendSock = (await waitForActiveSock()) || sock;
+      if (isGroupJid(jid)) {
+        await warmGroupMetadata(sendSock, jid).catch(() => {});
+      }
+      await sendQueue.enqueue(async () => {
+        const sent = await sendSock.sendMessage(
+          jid,
+          { image: pngBuffer, mimetype: 'image/png' },
+          CONFIG.quoteReply ? { quoted: msg } : {}
+        );
+        trackSentMessageId(sent?.key?.id);
+      });
+      steps.mark('envío');
+      logLine('INFO', `[OK] [${jobTag(msg)}] ${commandName} (imagen PNG) -> ${jid} | ${(pngBuffer.length / 1024).toFixed(0)} KB | ${formatJobTiming(msg, startedAt)} | ${steps}`);
+      return;
+    }
+
+    const concatLines = [];
+    let lastPngPath = null;
+    for (let i = 0; i < frames.pages; i += 1) {
+      const frameBuf = frames.data.subarray(i * frames.frameBytes, (i + 1) * frames.frameBytes);
+      const outPng = path.join(jobDir, `f_${String(i).padStart(4, '0')}.png`);
+      await sharp(frameBuf, { raw: { width: frames.width, height: frames.pageHeight, channels: 4 } })
+        .flatten({ background: { r: 0, g: 0, b: 0 } })
+        .png()
+        .toFile(outPng);
+      const sec = (Math.max(20, frames.delay[i] || 100) / 1000).toFixed(4);
+      const safePath = outPng.replace(/\\/g, '/').replace(/'/g, "'\\''");
+      concatLines.push(`file '${safePath}'`, `duration ${sec}`);
+      lastPngPath = safePath;
+    }
+    if (lastPngPath) concatLines.push(`file '${lastPngPath}'`);
+    const listPath = path.join(jobDir, 'frames.txt');
+    await fs.writeFile(listPath, `${concatLines.join('\n')}\n`, 'utf8');
+
+    let webpImg = null;
+    try {
+      webpImg = new Webp.Image();
+      await webpImg.load(rawSticker);
+    } catch {
+      webpImg = null;
+    }
+    const resolvedAudio = resolveStickerAudio({
+      qKey,
+      quotedMsg: quoted?.quotedMessage,
+      quotedSticker,
+      rawSticker,
+      webpImg,
+    });
+    let audioFilePath = null;
+    if (resolvedAudio.audioMessage) {
+      const rawAudio = await downloadBuffer(
+        sock,
+        resolvedAudio.audioKey || qKey,
+        { audioMessage: resolvedAudio.audioMessage }
+      ).catch(() => null);
+      if (rawAudio && rawAudio.length > 0) {
+        const candidateAudio = path.join(jobDir, 'sticker_audio.media');
+        await fs.writeFile(candidateAudio, rawAudio);
+        if (await hasAudioStream(candidateAudio)) {
+          audioFilePath = candidateAudio;
+        }
+      }
+    }
+
+    const mp4Path = path.join(jobDir, 'out.mp4');
+    const ffmpegArgs = [
+      '-y',
+      '-f', 'concat',
+      '-safe', '0',
+      '-i', listPath,
+      ...(audioFilePath ? ['-i', audioFilePath] : []),
+      '-vf', 'pad=ceil(iw/2)*2:ceil(ih/2)*2',
+      '-c:v', 'libx264',
+      '-preset', 'fast',
+      '-pix_fmt', 'yuv420p',
+      '-movflags', '+faststart',
+      ...(audioFilePath ? ['-c:a', 'aac', '-b:a', '128k'] : ['-an']),
+      mp4Path,
+    ];
+    if (audioFilePath) {
+      await runFfmpegChannelLayoutSafe(ffmpegArgs, { extraFallbackArgs: ['-ac', '2'] });
+    } else {
+      await runFfmpeg(ffmpegArgs);
+    }
+
+    const [mp4Buffer, dims, duration, jpegThumbnail] = await Promise.all([
+      fs.readFile(mp4Path),
+      getMediaDimensions(mp4Path),
+      getMediaDuration(mp4Path),
+      generateJpegThumbnail(mp4Path, path.join(jobDir, 'thumb.jpg')),
+    ]);
+    steps.mark('MP4');
+
+    await waitAfterAck(ackPromise, delayPromise);
+    steps.mark('espera anti-ban');
+
+    const sendSock = (await waitForActiveSock()) || sock;
+    if (isGroupJid(jid)) {
+      await warmGroupMetadata(sendSock, jid).catch(() => {});
+    }
+    const uploaded = await prepareWAMessageMedia(
+      {
+        video: mp4Buffer,
+        mimetype: 'video/mp4',
+        seconds: Math.max(1, Math.round(duration || 1)),
+        ...(dims.width ? { width: dims.width } : {}),
+        ...(dims.height ? { height: dims.height } : {}),
+        ...(jpegThumbnail ? { jpegThumbnail } : {}),
+      },
+      uploadOptions(sendSock)
+    );
+    const waMsg = generateWAMessageFromContent(
+      jid,
+      { videoMessage: uploaded.videoMessage },
+      { userJid: sendSock.user.id, ...(CONFIG.quoteReply ? { quoted: msg } : {}) }
+    );
+    await sendQueue.enqueue(async () => {
+      trackSentMessageId(waMsg.key.id);
+      await sendSock.relayMessage(jid, waMsg.message, { messageId: waMsg.key.id });
+    });
+    steps.mark('envío');
+    logLine('INFO', `[OK] [${jobTag(msg)}] ${commandName} (video MP4${audioFilePath ? ' + audio' : ''}) -> ${jid} | ${(mp4Buffer.length / 1024).toFixed(0)} KB | ${formatJobTiming(msg, startedAt)} | ${steps}`);
+  } catch (err) {
+    const message = err?.message || String(err);
+    const userMsg = message === 'STICKER_TOO_MANY_FRAMES'
+      ? 'Ese sticker animado es demasiado grande para convertirlo.'
+      : 'No pude convertir ese sticker. Revisa que no esté corrupto.';
+    logLine('ERR', `[TOIMG ERROR] [${jobTag(msg)}]`, err?.stack || message, `| ${steps}`);
+    await waitAfterAck(ackPromise, delayPromise);
+    const replySock = activeSock || sock;
+    await sendQueue.enqueue(async () => {
+      const sent = await replySock.sendMessage(jid, { text: userMsg }, { quoted: msg }).catch(() => null);
+      trackSentMessageId(sent?.key?.id);
+    });
+  } finally {
+    const current = activeJobsByChat.get(jid) || 1;
+    const next = current - 1;
+    if (next <= 0) {
+      activeJobsByChat.delete(jid);
+      await (activeSock || sock).sendPresenceUpdate('paused', jid).catch(() => {});
+    } else {
+      activeJobsByChat.set(jid, next);
+    }
+    await fs.rm(jobDir, { recursive: true, force: true }).catch(() => {});
+  }
+}
+
 // /brat texto: sticker estático con el texto en negro sobre fondo blanco
 // /bratvid texto (animated): el mismo sticker, con las palabras apareciendo una por una
 async function handleBratJob(msg, commandName, bratText, ackPromise = null, { animated = false } = {}) {
@@ -7086,19 +7732,15 @@ async function startBot() {
         }
 
         const text = extractCommandText(content);
-        if (!text) continue;
 
         await refreshExternalConfig();
 
-        const parsedPrefix = parseCommandPrefix(text);
-        if (!parsedPrefix) continue;
-
-        const tokens = text.split(/\s+/);
-        // Sufijo "-border" (ej. /s1-border): quita bordes negros solo en este sticker
-        let commandToken = parsedPrefix.normalizedCommand;
+        const parsedPrefix = text ? parseCommandPrefix(text) : null;
+        const tokens = text ? text.split(/\s+/) : [];
+        let commandToken = parsedPrefix ? parsedPrefix.normalizedCommand : '';
         let trimBarsRequested = false; // false | true (-border) | 'aggressive' (-border2)
         let keepTikTokOutro = false; // sufijo -tk0
-        {
+        if (parsedPrefix) {
           // Los sufijos -border/-border2 y -tk0 pueden ir en cualquier orden
           let baseCommand = commandToken;
           let bars = false;
@@ -7125,10 +7767,78 @@ async function startBot() {
         }
         const normalizedTokens = [commandToken, ...tokens.slice(1)];
         const firstToken = commandToken;
-        const displayFirstToken = parsedPrefix.rawCommand;
+        const displayFirstToken = parsedPrefix ? parsedPrefix.rawCommand : '';
         const secondToken = normalizedTokens[1]?.toLowerCase();
 
-        if (!isKnownCommand(firstToken)) continue;
+        const hasKnownCommand = Boolean(parsedPrefix && isKnownCommand(firstToken));
+
+        if (!hasKnownCommand) {
+          // 1) Auto-descarga de enlaces (si el chat o usuario activó autodl)
+          if (text && isAutoModeEnabledForMessage('dl', jid, msg)) {
+            const autoUrl = extractSupportedVideoUrl(text);
+            if (autoUrl) {
+              if (accessCheck.isGroup && !(await isExemptFromGroupCooldown(sock, msg))) {
+                if (!passesGroupUserCooldown(jid, msg)) continue;
+              }
+              const pendingHeavyAuto = processingQueue.pendingCount + downloadQueue.pendingCount;
+              if (!msg.key.fromMe && CONFIG.maxPendingQueue > 0 && pendingHeavyAuto >= CONFIG.maxPendingQueue) {
+                continue;
+              }
+              const limitAuto = await checkPerMinuteLimits(sock, msg, jid, accessCheck.isGroup);
+              if (!limitAuto.ok) continue;
+
+              const pAuto = CONFIG.commandPrefixes[0] || '/';
+              const autoCmd = `${pAuto}dl`;
+              const queuePosAuto = downloadQueue.activeCount + downloadQueue.pendingCount + 1;
+              const ackAuto = scheduleAckReply(
+                msg,
+                `Recibido (${autoCmd} · ${autoUrl.platform}). Descargando video en buena calidad...${queuePosAuto > 1 ? ` En cola (#${queuePosAuto})` : ''}`
+              );
+              logLine(
+                'INFO',
+                `[COLA] [AUTO-DL] [${jobTag(msg)}] ${autoUrl.platform} de ${jid}${msg.key.fromMe ? ' (propio)' : ''} (posición: ${queuePosAuto})`
+              );
+              downloadQueue.enqueue(() => handleVideoDownloadJob(msg, { url: autoUrl.url, platform: autoUrl.platform, commandName: autoCmd }, ackAuto));
+              continue;
+            }
+          }
+
+          // 2) Auto-sticker de foto / video / GIF directo (ignora stickers ya hechos para no crear bucles)
+          if (isAutoModeEnabledForMessage('sticker', jid, msg)) {
+            const directMedia = extractDirectMediaSources(msg, content);
+            if (directMedia && directMedia.mode !== 'sticker') {
+              if (accessCheck.isGroup && !(await isExemptFromGroupCooldown(sock, msg))) {
+                if (!passesGroupUserCooldown(jid, msg)) continue;
+              }
+              const pendingHeavyAuto = processingQueue.pendingCount + downloadQueue.pendingCount;
+              if (!msg.key.fromMe && CONFIG.maxPendingQueue > 0 && pendingHeavyAuto >= CONFIG.maxPendingQueue) {
+                continue;
+              }
+              const limitAuto = await checkPerMinuteLimits(sock, msg, jid, accessCheck.isGroup);
+              if (!limitAuto.ok) continue;
+
+              const pAuto = CONFIG.commandPrefixes[0] || '/';
+              const autoCmd = `${pAuto}s1`;
+              const baseSpecAuto = COMMANDS['/s1'];
+              const finalSpecAuto = isBlackBarsAutoTrimChat(jid)
+                ? { ...baseSpecAuto, trimBlackBars: true, label: `${baseSpecAuto.label} sin bordes negros` }
+                : baseSpecAuto;
+              const queuePosAuto = processingQueue.activeCount + processingQueue.pendingCount + 1;
+              const ackAuto = scheduleAckReply(
+                msg,
+                buildAckText(autoCmd, finalSpecAuto, 'sticker', directMedia, queuePosAuto)
+              );
+              logLine(
+                'INFO',
+                `[COLA] [AUTO-STICKER] [${jobTag(msg)}] (${directMedia.mode}) de ${jid}${msg.key.fromMe ? ' (propio)' : ''} (posición: ${queuePosAuto})`
+              );
+              processingQueue.enqueue(() => handleStickerJob(msg, content, autoCmd, finalSpecAuto, ackAuto, directMedia));
+              continue;
+            }
+          }
+
+          continue;
+        }
 
         // /borderoff y /borderon: solo dueño o cuenta del bot, y solo para este chat
         const blackBarsToggle = BLACK_BARS_TOGGLE_COMMANDS[firstToken];
@@ -7150,6 +7860,55 @@ async function startBot() {
           const replyText = blackBarsToggle === 'off'
             ? '✂️ Bordes negros OFF en este chat: los stickers se crearán quitando automáticamente las franjas negras (arriba, abajo o a los lados).'
             : '🖼️ Bordes negros ON en este chat: los stickers se crean como antes. Usa por ejemplo *-border* al final del comando (ej. *s1-border*) para quitarlos solo una vez.';
+          ackQueue.enqueue(async () => {
+            const active = await waitForActiveSock();
+            if (!active) return;
+            await markMessageReadIfPrivate(active, msg);
+            await sendHumanTextReply(active, jid, msg, replyText);
+          });
+          continue;
+        }
+
+        const autoModeToggle = AUTO_MODE_TOGGLE_COMMANDS[firstToken];
+        if (autoModeToggle) {
+          if (autoModeToggle.scope === 'chat' && !(await isOwnerOrSelfSender(sock, msg))) {
+            logLine('INFO', `[AUTO-MODO] Ignorado ${displayFirstToken} de ${msg.key.participant || jid}: solo el dueño o el bot pueden cambiarlo globalmente`);
+            continue;
+          }
+
+          const chatKey = chatKeyForBlackBars(jid);
+          const userScopeKey = `${chatKey}::${senderKeyForAutoMode(msg, jid)}`;
+          const targetSet = autoModeToggle.kind === 'dl'
+            ? (autoModeToggle.scope === 'chat' ? autoDlGlobalChats : autoDlUserChats)
+            : (autoModeToggle.scope === 'chat' ? autoStickerGlobalChats : autoStickerUserChats);
+          const entryKey = autoModeToggle.scope === 'chat' ? chatKey : userScopeKey;
+
+          const hadIt = targetSet.has(entryKey);
+          if (autoModeToggle.enabled) targetSet.add(entryKey);
+          else targetSet.delete(entryKey);
+          if (hadIt !== targetSet.has(entryKey)) {
+            await saveAutoChatModes().catch((err) => {
+              logLine('ERR', `[AUTO-MODO ERROR] No se pudo guardar auto_chat_modes.json: ${err?.message || err}`);
+            });
+          }
+
+          const globalSet = autoModeToggle.kind === 'dl' ? autoDlGlobalChats : autoStickerGlobalChats;
+          const whatLabel = autoModeToggle.kind === 'dl' ? 'Auto-descarga de enlaces' : 'Auto-sticker';
+          const emoji = autoModeToggle.kind === 'dl' ? '📥' : '✨';
+          let replyText;
+          if (autoModeToggle.scope === 'chat') {
+            replyText = autoModeToggle.enabled
+              ? `${emoji} *${whatLabel} ACTIVADO para todo este chat.*\nTodos los miembros que envíen ${autoModeToggle.kind === 'dl' ? 'enlaces compatibles' : 'fotos, videos o GIFs'} recibirán la respuesta automática.`
+              : `${emoji} *${whatLabel} DESACTIVADO para todo este chat.*`;
+          } else if (autoModeToggle.enabled) {
+            replyText = `${emoji} *${whatLabel} ACTIVADO solo para ti en este chat.*\nCada vez que envíes ${autoModeToggle.kind === 'dl' ? 'un enlace compatible' : 'una foto, video o GIF'}, se procesará automáticamente.`;
+          } else if (accessCheck.isGroup && globalSet.has(chatKey)) {
+            replyText = `${emoji} Tu modo personal quedó desactivado, pero *${whatLabel}* sigue activo *para todo el grupo* (solo el dueño puede apagarlo globalmente).`;
+          } else {
+            replyText = `${emoji} *${whatLabel} DESACTIVADO para ti en este chat.*`;
+          }
+
+          logLine('INFO', `[AUTO-MODO] ${firstToken} (${autoModeToggle.kind}/${autoModeToggle.scope}=${autoModeToggle.enabled}) -> ${jid}`);
           ackQueue.enqueue(async () => {
             const active = await waitForActiveSock();
             if (!active) return;
@@ -7347,6 +8106,37 @@ async function startBot() {
             `[COLA] [${jobTag(msg)}] ${displayFirstToken} (${stealArgs ? `"${stealArgs.packName}"${stealArgs.authorName ? ` | "${stealArgs.authorName}"` : ''}` : 'sin texto'}) de ${jid}${msg.key.fromMe ? ' (propio)' : ''} (posición: ${queuePosS})`
           );
           processingQueue.enqueue(() => handleStealStickerJob(msg, content, displayFirstToken, stealArgs, ackPromise));
+          continue;
+        }
+
+        if (PLAY_COMMANDS.has(firstToken)) {
+          const rawQuery = text.trim().replace(/^\S+\s*/, '').trim();
+          const quoted = getQuotedContext(content);
+          const hasQuery = Boolean(rawQuery || (extractCommandText(quoted?.quotedMessage) || '').trim());
+          const queuePosP = downloadQueue.activeCount + downloadQueue.pendingCount + 1;
+          const ackPromise = hasQuery
+            ? scheduleAckReply(msg, buildAckText(displayFirstToken, null, 'play', null, queuePosP))
+            : null;
+          logLine(
+            'INFO',
+            `[COLA] [${jobTag(msg)}] ${displayFirstToken} ("${rawQuery || 'citado'}") de ${jid}${msg.key.fromMe ? ' (propio)' : ''} (posición: ${queuePosP})`
+          );
+          downloadQueue.enqueue(() => handlePlayJob(msg, content, displayFirstToken, rawQuery, ackPromise));
+          continue;
+        }
+
+        if (TOIMG_COMMANDS.has(firstToken)) {
+          const quoted = getQuotedContext(content);
+          const hasSticker = Boolean(getStickerFromMessage(quoted?.quotedMessage));
+          const queuePosT = processingQueue.activeCount + processingQueue.pendingCount + 1;
+          const ackPromise = hasSticker
+            ? scheduleAckReply(msg, buildAckText(displayFirstToken, null, 'toimg', null, queuePosT))
+            : null;
+          logLine(
+            'INFO',
+            `[COLA] [${jobTag(msg)}] ${displayFirstToken} (${hasSticker ? 'sticker' : 'sin sticker'}) de ${jid}${msg.key.fromMe ? ' (propio)' : ''} (posición: ${queuePosT})`
+          );
+          processingQueue.enqueue(() => handleToImgJob(msg, content, displayFirstToken, ackPromise));
           continue;
         }
 
@@ -7721,6 +8511,7 @@ async function init() {
 
   await loadAllowedGroups();
   await loadBlackBarsChats();
+  await loadAutoChatModes();
   await loadAudioStickersCache();
   await pruneIgnoredGroupSenderKeys();
   registerShutdownHandlers();

@@ -9,6 +9,8 @@ black_bars_chats.json
 black_bars_chats.json.tmp
 audio_stickers_cache.json
 audio_stickers_cache.json.tmp
+auto_chat_modes.json
+auto_chat_modes.json.tmp
 
 # Generados al usar el bot
 node_modules/

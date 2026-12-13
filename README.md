@@ -233,7 +233,8 @@ Igual que `/brat`, puedes responder a un mensaje con solo el comando para usar s
 | `/tktk1` … `/tktk7 enlace` | Igual, con el encuadre elegido | `/tktk2 https://...` |
 | `/tktk enlace estilo` | Estilo: `largo` (por defecto), `medio`, `nitido`, `fijo` o `loop` | `/tktk https://... nitido` |
 | `/tktk enlace loop 6 0:10` | Bucle de 6 s desde el segundo 10 | |
-| `/dl enlace` (o `/descargar`) | Descarga el video (hasta 1080p) de TikTok, X/Twitter, YouTube, Instagram, Facebook, Reddit o Pinterest | `/dl https://x.com/...` |
+| `/dl enlace` (o `/descargar`) | Descarga el video (hasta 1080p y 95 MB) de TikTok, X/Twitter, YouTube, Instagram, Facebook, Reddit o Pinterest | `/dl https://x.com/...` |
+| `/play canción` (o `/musica`) | Busca la canción oficial más precisa y la envía como audio MP3 | `/play bad bunny dtmf` |
 
 En los dos casos puedes **responder** a un mensaje que tenga el enlace escribiendo solo `/tktk` o `/dl`.
 
@@ -244,6 +245,7 @@ En los dos casos puedes **responder** a un mensaje que tenga el enlace escribien
 | `/r1` … `/r5` | Recorte cuadrado de una imagen, video, GIF o **sticker** (responde al sticker): 1 centro · 2 medio-arriba · 3 arriba · 4 medio-abajo · 5 abajo |
 | `/borde` (o `/sinborde`) | Quita los bordes blancos o transparentes de un sticker o imagen y lo devuelve como sticker |
 | `/robar Nombre` o `/robar Nombre \| Autor` | Cambia el nombre de paquete (y opcionalmente autor) de cualquier sticker citado, conservando animación y sonido (también `/wm`; `/robar \|` los quita) |
+| `/toimg` (o `/tovid`) | Convierte un sticker estático en imagen PNG o un sticker animado en video MP4 (conserva el sonido si trae) |
 
 ### Utilidad
 
@@ -252,6 +254,8 @@ En los dos casos puedes **responder** a un mensaje que tenga el enlace escribien
 | `/menu`, `.menu`, `/help` o `/ayuda` | Menú con todos los comandos. Saluda por el nombre y muestra cuánto lleva encendido el bot y cuántos pedidos hay en cola |
 | `/menu sonido`, `/menu texto`, `/menu enlaces` o `/menu editar` | Solo esa parte del menú |
 | `/id` | Muestra el ID del chat o grupo. Escrito por privado desde tu número, muestra tu propio ID (útil para `OWNER_LIDS`) |
+| `/autodlon` / `/autodloff` | Activa/desactiva la descarga automática de enlaces **solo para ti** en ese chat (apagado por defecto) |
+| `/autostickeron` / `/autostickeroff` | Activa/desactiva convertir fotos, videos y GIFs en sticker (`/s1`) **solo para ti** en ese chat (también `/autoson` / `/autosoff`) |
 
 ### Comandos del dueño
 
@@ -263,6 +267,8 @@ Solo funcionan si los escribe la **cuenta del bot** (o el dueño, donde se indic
 | `\|permiso-off` | Cuenta del bot | Lo desactiva en ese grupo |
 | `/borderoff` | Dueño o cuenta del bot | Quita las franjas negras **siempre** en ese chat (como si todos usaran `-border`) |
 | `/borderon` | Dueño o cuenta del bot | Vuelve a dejarlas en ese chat |
+| `/autodl-all-on` / `/autodl-all-off` | Dueño o cuenta del bot | Activa/desactiva la auto-descarga de enlaces **para todos** en este chat |
+| `/autosticker-all-on` / `/autosticker-all-off` | Dueño o cuenta del bot | Activa/desactiva el auto-sticker **para todos** en este chat |
 
 ### Que el sticker no pierda el sonido
 
