@@ -585,6 +585,9 @@ const STEAL_COMMANDS = new Set(['/robar', '/wm']);
 // /play / /musica: busca canción precisa y la envía como audio
 const PLAY_COMMANDS = new Set(['/play', '/musica', '/música']);
 
+// /yt / /youtube: busca video preciso en YouTube y lo envía con audio
+const YT_COMMANDS = new Set(['/yt', '/youtube', '/ytvid']);
+
 // /toimg / /tovid: convierte sticker estático a imagen PNG o animado a video MP4
 const TOIMG_COMMANDS = new Set(['/toimg', '/tovid', '/aimg', '/avid']);
 
@@ -660,12 +663,13 @@ const MENU_SECTIONS = [
   },
   {
     key: 'enlaces',
-    aliases: ['enlaces', 'enlace', 'links', 'link', 'descargas', 'descargar', 'dl', 'tiktok', 'play', 'musica'],
+    aliases: ['enlaces', 'enlace', 'links', 'link', 'descargas', 'descargar', 'dl', 'tiktok', 'play', 'musica', 'yt', 'youtube', 'ytvid'],
     lines: (p) => [
       '📥 *Desde un enlace o búsqueda*',
       `▸ *${p}tktk enlace* — un TikTok convertido en sticker con sonido`,
       `▸ *${p}dl enlace* — descarga el video (TikTok, YouTube, IG, X, FB…)`,
       `▸ *${p}play canción* — busca y descarga música en audio`,
+      `▸ *${p}yt video* — busca y descarga el video con audio de YouTube`,
       `🤖 *Modo automático (solo para ti):* *${p}autodlon* / *${p}autodloff*`,
     ],
   },
@@ -3893,6 +3897,13 @@ function buildAckText(commandName, commandSpec, kind, sources, queuePos) {
     return `Recibido (${commandName}). Buscando y descargando audio...`;
   }
 
+  if (kind === 'yt') {
+    if (queuePos > 1) {
+      return `Recibido (${commandName}). En cola (#${queuePos}), buscando y descargando video...`;
+    }
+    return `Recibido (${commandName}). Buscando y descargando video...`;
+  }
+
   if (kind === 'toimg') {
     if (queuePos > 1) {
       return `Recibido (${commandName}). En cola (#${queuePos}), convirtiendo sticker...`;
@@ -4007,7 +4018,7 @@ function scheduleReaction(msg, emoji) {
 function isKnownCommand(cmd) {
   if (!cmd) return false;
   if (['/id', '/gid', ...HELP_COMMANDS, '/brat', '/dl', '/descargar', '/borderon', '/borderoff'].includes(cmd)) return true;
-  if (STEAL_COMMANDS.has(cmd) || PLAY_COMMANDS.has(cmd) || TOIMG_COMMANDS.has(cmd)) return true;
+  if (STEAL_COMMANDS.has(cmd) || PLAY_COMMANDS.has(cmd) || YT_COMMANDS.has(cmd) || TOIMG_COMMANDS.has(cmd)) return true;
   if (AUTO_MODE_TOGGLE_COMMANDS[cmd]) return true;
   if (BRAT_VOICE_COMMANDS[cmd] || BRAT_ANIM_COMMANDS.has(cmd)) return true;
   if (/^\/tktk[1-7]?$/.test(cmd) || /^\/loop[1-7]?$/.test(cmd)) return true;
@@ -6996,6 +7007,290 @@ async function handlePlayJob(msg, content, commandName, rawQuery, ackPromise = n
   }
 }
 
+const YT_VIDEO_NOISE_KEYWORDS = [
+  'reaction', 'reaccion', '1 hour', '10 hours', '10 horas', '1 hora',
+  'loop', 'slowed', 'reverb', 'nightcore', '8d', 'sped up', 'karaoke',
+  'parodia', 'parody', 'shorts',
+];
+
+function scoreYtVideoCandidate(entry, query, rankIndex = 0) {
+  if (!entry || typeof entry !== 'object') return -Infinity;
+  if (entry.is_live === true || entry.live_status === 'is_live') return -Infinity;
+
+  const title = String(entry.title || '');
+  const channel = String(entry.channel || entry.uploader || '');
+  const normQuery = normalizeSearchText(query);
+  const normTitle = normalizeSearchText(title);
+  const normChannel = normalizeSearchText(channel);
+  const combined = `${normTitle} ${normChannel}`.trim();
+  const dur = Number(entry.duration) || 0;
+
+  let score = 0;
+
+  if (normQuery.length >= 4 && normTitle.includes(normQuery)) {
+    score += 35;
+  }
+
+  const queryWords = normQuery.split(' ').filter((w) => w.length >= 2);
+  let matchedWords = 0;
+  for (const w of queryWords) {
+    if (normTitle.includes(w)) {
+      score += 22;
+      matchedWords += 1;
+    } else if (normChannel.includes(w)) {
+      score += 14;
+      matchedWords += 1;
+    }
+  }
+  if (queryWords.length >= 2 && matchedWords === queryWords.length) {
+    score += 20;
+  }
+
+  const queryWantsLong = /\b(mix|hora|horas|hour|hours|album|live|vivo|concierto|full|completo|completa|pelicula|movie|podcast|directo|stream|gameplay)\b/.test(normQuery);
+  const queryWantsShort = /\b(short|shorts|clip|meme|edit)\b/.test(normQuery);
+  if (dur > 0 && dur < 20 && !queryWantsShort) score -= 35;
+  if (dur > 1200 && !queryWantsLong) score -= 90;
+  if (dur >= 30 && dur <= 900) score += 10;
+
+  // Evita portadas fijas de YouTube Music (- Topic) y prioriza videos oficiales reales
+  if (/-\s*topic$/i.test(channel)) score -= 35;
+  if (/\b(official\s+(music\s+)?video|video\s+oficial|official\s+trailer|trailer\s+oficial)\b/i.test(title)) {
+    score += 25;
+  } else if (/\b(official\s+lyric|official\s+visualizer)\b/i.test(title)) {
+    score += 8;
+  } else if (/\bofficial\s+audio\b/i.test(title) && !/\baudio\b/.test(normQuery)) {
+    score -= 10;
+  }
+  if (/vevo/i.test(channel)) score += 15;
+
+  for (const noise of YT_VIDEO_NOISE_KEYWORDS) {
+    if (!normQuery.includes(noise) && combined.includes(noise)) {
+      score -= 28;
+    }
+  }
+
+  const entryUrl = String(entry.url || entry.webpage_url || '');
+  if (!queryWantsShort && /\/shorts\//i.test(entryUrl)) {
+    score -= 30;
+  }
+
+  const viewCount = Number(entry.view_count) || 0;
+  if (viewCount > 0) {
+    score += Math.min(18, Math.log10(viewCount + 1) * 2.4);
+  }
+  score += Math.max(0, 8 - rankIndex) * 0.5;
+
+  return score;
+}
+
+function pickBestYtVideoCandidate(entries, query) {
+  if (!Array.isArray(entries) || entries.length === 0) return null;
+  let best = null;
+  let bestScore = -Infinity;
+  let firstValid = null;
+
+  for (let i = 0; i < entries.length; i += 1) {
+    const entry = entries[i];
+    const url = resolveEntryUrl(entry);
+    if (!url) continue;
+    const candidate = {
+      url,
+      title: String(entry.title || '').trim(),
+      channel: String(entry.channel || entry.uploader || '').trim(),
+      duration: Number(entry.duration) || 0,
+      viewCount: Number(entry.view_count) || 0,
+    };
+    if (!firstValid) firstValid = candidate;
+    const sc = scoreYtVideoCandidate(entry, query, i);
+    if (sc > bestScore) {
+      bestScore = sc;
+      best = candidate;
+    }
+  }
+  return best || firstValid;
+}
+
+async function searchBestYouTubeVideo(query) {
+  const args = [
+    '--dump-json',
+    '--flat-playlist',
+    '--no-warnings',
+    `ytsearch8:${query}`,
+  ];
+  try {
+    await fs.access(CONFIG.downloadCookiesFile);
+    args.splice(3, 0, '--cookies', CONFIG.downloadCookiesFile);
+  } catch {}
+
+  const { stdout } = await execFileAsync('yt-dlp', args, {
+    timeout: 30_000,
+    maxBuffer: 10 * 1024 * 1024,
+  });
+  const entries = [];
+  for (const line of stdout.split(/\r?\n/)) {
+    const trimmed = line.trim();
+    if (!trimmed) continue;
+    try {
+      entries.push(JSON.parse(trimmed));
+    } catch {}
+  }
+  return pickBestYtVideoCandidate(entries, query);
+}
+
+async function handleYtVideoJob(msg, content, commandName, rawQuery, ackPromise = null) {
+  const startedAt = Date.now();
+  await refreshExternalConfig();
+  const sock = await waitForActiveSock();
+  if (!sock) {
+    logLine('WARN', `[DESCARTADO] Sin conexión activa para ${commandName}`);
+    return;
+  }
+
+  const jid = msg.key.remoteJid;
+  const p = parseCommandPrefix(commandName)?.prefix || CONFIG.commandPrefixes[0] || '/';
+  let query = String(rawQuery || '').trim();
+  if (!query) {
+    const quoted = getQuotedContext(content);
+    query = (extractCommandText(quoted?.quotedMessage) || '').trim();
+  }
+
+  if (!ackPromise) {
+    await markMessageReadIfPrivate(sock, msg);
+  }
+
+  if (!query) {
+    await sendQueue.enqueue(() => sendHumanTextReply(
+      sock,
+      jid,
+      msg,
+      `Usa *${p}yt nombre del video* (o pega un enlace de YouTube).\nEjemplo: *${p}yt bad bunny dtmf video oficial*`
+    ));
+    return;
+  }
+
+  const targetDelay = randomBetween(
+    CONFIG.minReplyDelayMs,
+    CONFIG.minReplyDelayMs + CONFIG.extraRandomDelayMs
+  );
+  const delayPromise = sleep(targetDelay);
+  activeJobsByChat.set(jid, (activeJobsByChat.get(jid) || 0) + 1);
+
+  const jobDir = path.join(CONFIG.tempRoot, crypto.randomUUID());
+  await fs.mkdir(jobDir, { recursive: true });
+  const steps = createStepTimer();
+
+  try {
+    const directUrlMatch = query.match(/https?:\/\/[^\s<>"'()]+/i);
+    let track = null;
+    let targetUrl = null;
+    if (directUrlMatch) {
+      targetUrl = cleanTrailingPunctuation(directUrlMatch[0]);
+    } else {
+      track = await searchBestYouTubeVideo(query);
+      if (!track?.url) {
+        await waitAfterAck(ackPromise, delayPromise);
+        await sendQueue.enqueue(() => sendHumanTextReply(
+          activeSock || sock,
+          jid,
+          msg,
+          `No encontré videos para *${query}*.`
+        ));
+        return;
+      }
+      targetUrl = track.url;
+      steps.mark('búsqueda');
+    }
+
+    if (track?.duration > 1200) {
+      await waitAfterAck(ackPromise, delayPromise);
+      await sendQueue.enqueue(() => sendHumanTextReply(
+        activeSock || sock,
+        jid,
+        msg,
+        `El video encontrado dura ${formatClockTime(track.duration)} (máximo 20 min para enviarlo por WhatsApp).`
+      ));
+      return;
+    }
+
+    const { videoPath, via } = await downloadSocialVideo(targetUrl, 'YouTube', jobDir);
+    const downloadedSize = (await fs.stat(videoPath).catch(() => null))?.size || 0;
+    steps.mark(`descarga ${via} (${(downloadedSize / (1024 * 1024)).toFixed(1)} MB)`);
+    const prepared = await prepareVideoForWhatsApp(videoPath, jobDir);
+    steps.mark(prepared.reencoded ? `recodificación (${prepared.sourceInfo})` : `sin recodificar (${prepared.sourceInfo})`);
+
+    await waitAfterAck(ackPromise, delayPromise);
+    steps.mark('espera anti-ban');
+
+    const sendSock = (await waitForActiveSock()) || sock;
+    if (isGroupJid(jid)) {
+      await warmGroupMetadata(sendSock, jid).catch(() => {});
+    }
+
+    const caption = track?.title
+      ? `🎬 *${track.title}*${track.channel ? `\n_${track.channel}_` : ''}`
+      : `✅ Video descargado (YouTube · vía ${via})`;
+
+    const media = await prepareWAMessageMedia(
+      {
+        video: prepared.buffer,
+        mimetype: 'video/mp4',
+        seconds: Math.max(1, Math.round(prepared.duration)),
+        ...(prepared.width ? { width: prepared.width } : {}),
+        ...(prepared.height ? { height: prepared.height } : {}),
+        ...(prepared.jpegThumbnail ? { jpegThumbnail: prepared.jpegThumbnail } : {}),
+        caption,
+      },
+      uploadOptions(sendSock)
+    );
+    steps.mark('subida');
+
+    const waMsg = generateWAMessageFromContent(
+      jid,
+      { videoMessage: media.videoMessage },
+      { userJid: sendSock.user.id, ...(CONFIG.quoteReply ? { quoted: msg } : {}) }
+    );
+    await sendQueue.enqueue(async () => {
+      trackSentMessageId(waMsg.key.id);
+      await sendSock.relayMessage(jid, waMsg.message, { messageId: waMsg.key.id });
+    });
+    steps.mark('envío');
+
+    const durStr = Number.isFinite(prepared.duration) ? prepared.duration.toFixed(1) : '?';
+    const sizeStr = (prepared.size || 0) >= 1024 * 1024
+      ? `${((prepared.size || 0) / (1024 * 1024)).toFixed(1)} MB`
+      : `${((prepared.size || 0) / 1024).toFixed(0)} KB`;
+    logLine(
+      'INFO',
+      `[OK] [${jobTag(msg)}] ${commandName} ("${track?.title || query}") -> ${jid} | ${prepared.width || '?'}x${prepared.height || '?'} | ${durStr}s | ${sizeStr} | ${formatJobTiming(msg, startedAt)} | ${steps}`
+    );
+  } catch (err) {
+    const message = String(err?.message || err || '');
+    let userMsg = 'No pude descargar ese video de YouTube. Prueba con otro nombre o enlace.';
+    if (message === 'VIDEO_TOO_LONG_HEAVY' || /max-filesize|File is larger/i.test(message)) {
+      userMsg = `El video es demasiado largo o pesado para enviarse por WhatsApp (supera el límite de ${CONFIG.downloadMaxSendSizeMb} MB).`;
+    } else if (/Sign in to confirm|age|private|restrict|login|cookies|unavailable/i.test(message)) {
+      userMsg = 'No se pudo acceder a ese video (puede tener restricción, ser privado o requerir sesión).';
+    }
+    logLine('ERR', `[YT ERROR] [${jobTag(msg)}]`, err?.stack || message, `| ${steps}`);
+    await waitAfterAck(ackPromise, delayPromise);
+    const replySock = activeSock || sock;
+    await sendQueue.enqueue(async () => {
+      const sent = await replySock.sendMessage(jid, { text: userMsg }, { quoted: msg }).catch(() => null);
+      trackSentMessageId(sent?.key?.id);
+    });
+  } finally {
+    const current = activeJobsByChat.get(jid) || 1;
+    const next = current - 1;
+    if (next <= 0) {
+      activeJobsByChat.delete(jid);
+      await (activeSock || sock).sendPresenceUpdate('paused', jid).catch(() => {});
+    } else {
+      activeJobsByChat.set(jid, next);
+    }
+    await fs.rm(jobDir, { recursive: true, force: true }).catch(() => {});
+  }
+}
+
 async function handleToImgJob(msg, content, commandName, ackPromise = null) {
   const startedAt = Date.now();
   await refreshExternalConfig();
@@ -8122,6 +8417,22 @@ async function startBot() {
             `[COLA] [${jobTag(msg)}] ${displayFirstToken} ("${rawQuery || 'citado'}") de ${jid}${msg.key.fromMe ? ' (propio)' : ''} (posición: ${queuePosP})`
           );
           downloadQueue.enqueue(() => handlePlayJob(msg, content, displayFirstToken, rawQuery, ackPromise));
+          continue;
+        }
+
+        if (YT_COMMANDS.has(firstToken)) {
+          const rawQuery = text.trim().replace(/^\S+\s*/, '').trim();
+          const quoted = getQuotedContext(content);
+          const hasQuery = Boolean(rawQuery || (extractCommandText(quoted?.quotedMessage) || '').trim());
+          const queuePosY = downloadQueue.activeCount + downloadQueue.pendingCount + 1;
+          const ackPromise = hasQuery
+            ? scheduleAckReply(msg, buildAckText(displayFirstToken, null, 'yt', null, queuePosY))
+            : null;
+          logLine(
+            'INFO',
+            `[COLA] [${jobTag(msg)}] ${displayFirstToken} ("${rawQuery || 'citado'}") de ${jid}${msg.key.fromMe ? ' (propio)' : ''} (posición: ${queuePosY})`
+          );
+          downloadQueue.enqueue(() => handleYtVideoJob(msg, content, displayFirstToken, rawQuery, ackPromise));
           continue;
         }
 

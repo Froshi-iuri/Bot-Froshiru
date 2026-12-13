@@ -235,8 +235,9 @@ Igual que `/brat`, puedes responder a un mensaje con solo el comando para usar s
 | `/tktk enlace loop 6 0:10` | Bucle de 6 s desde el segundo 10 | |
 | `/dl enlace` (o `/descargar`) | Descarga el video (hasta 1080p y 95 MB) de TikTok, X/Twitter, YouTube, Instagram, Facebook, Reddit o Pinterest | `/dl https://x.com/...` |
 | `/play canción` (o `/musica`) | Busca la canción oficial más precisa y la envía como audio MP3 | `/play bad bunny dtmf` |
+| `/yt video` (o `/youtube`) | Busca el video más preciso en YouTube y lo envía con audio (hasta 1080p y 95 MB) | `/yt bad bunny dtmf video oficial` |
 
-En los dos casos puedes **responder** a un mensaje que tenga el enlace escribiendo solo `/tktk` o `/dl`.
+En todos estos casos puedes **responder** a un mensaje que tenga el enlace o el texto escribiendo solo el comando (`/tktk`, `/dl`, `/play` o `/yt`).
 
 ### Recorte y bordes
 
