@@ -633,16 +633,16 @@ const MENU_SECTIONS = [
     lines: (p) => [
       '✨ *Stickers automáticos (foto, sticker, GIF o video, con o sin sonido)*',
       'Envía una imagen o video con el comando en la descripción, o *responde* a una foto, sticker, GIF o video.',
-      `▸ *${p}s* (o *${p}s1*) — sticker automático: respeta si es quieto, animado o con sonido`,
-      `▸ *${p}largo* — para videos largos`,
-      `▸ *${p}nitido* — video largo, pero más nítido`,
-      `▸ *${p}medio* — punto medio entre los dos`,
-      `▸ *${p}loop 10* — repite 10 s del video (con audio completo si trae)`,
-      `▸ *${p}fijo* — imagen quieta (con la canción completa si trae)`,
+      `▸ *${p}s* (o *${p}s1* a *${p}s7*) — sticker automático: respeta si es quieto, animado o con sonido`,
+      `▸ *${p}largo* (*${p}largo1*–*7*) — para videos largos`,
+      `▸ *${p}nitido* (*${p}nitido1*–*7*) — video largo, pero más nítido`,
+      `▸ *${p}medio* (*${p}medio1*–*7*) — punto medio entre los dos`,
+      `▸ *${p}loop 10* (*${p}loop1*–*7*, ej: *${p}loop 8 0:15*) — repite segundos del video con audio completo`,
+      `▸ *${p}fijo* (*${p}fijo1*–*7*) — imagen quieta (con la canción completa si trae)`,
+      `▸ *${p}fijo guardar* / *${p}fijo borrar* — guarda una foto fija para usarla con un audio`,
       '⚡ *Atajo por reacción:* reacciona con 🙏 (centro) o ☝️ (completo) a una foto, video o sticker',
-      `🤖 *Modo automático (solo para ti):* *${p}autostickeron* / *${p}autostickeroff*`,
       '',
-      '📐 *Encuadre:* agrega un número al comando',
+      '📐 *Encuadre:* agrega un número del 1 al 7 al comando',
       '1 centro · 2 completo · 3 y 4 arriba · 5 y 6 abajo · 7 vertical',
       `_Ejemplo: ${p}s2 usa el video o foto completo, sin recortar_`,
     ],
@@ -653,10 +653,10 @@ const MENU_SECTIONS = [
     lines: (p) => [
       '✍️ *Sticker de texto*',
       `▸ *${p}brat tu texto* — letras negras sobre fondo blanco`,
-      `▸ *${p}bratvid tu texto* — igual, pero las palabras aparecen una por una`,
+      `▸ *${p}bratvid tu texto* (o *${p}bratv*) — igual, pero las palabras aparecen una por una`,
       '',
       '🗣️ *Sticker de texto con voz* 🧪 _experimental, puede fallar_',
-      `▸ *${p}brat-voz tu texto* — lo lee una voz de hombre`,
+      `▸ *${p}brat-voz tu texto* (o *${p}brat-hombre*) — lo lee una voz de hombre`,
       `▸ *${p}brat-mujer* · *${p}brat-es* (España) · *${p}brat-robot*`,
       `▸ *${p}brat-dora* · *${p}brat-alex* · *${p}brat-santa* — más naturales, tardan más`,
     ],
@@ -666,11 +666,10 @@ const MENU_SECTIONS = [
     aliases: ['enlaces', 'enlace', 'links', 'link', 'descargas', 'descargar', 'dl', 'tiktok', 'play', 'musica', 'yt', 'youtube', 'ytvid'],
     lines: (p) => [
       '📥 *Desde un enlace o búsqueda*',
-      `▸ *${p}tktk enlace* — un TikTok convertido en sticker con sonido`,
-      `▸ *${p}dl enlace* — descarga el video (TikTok, YouTube, IG, X, FB…)`,
-      `▸ *${p}play canción* — busca y descarga música en audio`,
-      `▸ *${p}yt video* — busca y descarga el video con audio de YouTube`,
-      `🤖 *Modo automático (solo para ti):* *${p}autodlon* / *${p}autodloff*`,
+      `▸ *${p}tktk enlace* (*${p}tktk1*–*7*, estilos *largo*/*medio*/*nitido*/*fijo*/*loop*) — TikTok en sticker con sonido`,
+      `▸ *${p}dl enlace* (o *${p}descargar*) — descarga el video (TikTok, YouTube, IG, X, FB, Reddit, Pinterest)`,
+      `▸ *${p}play canción* (o *${p}musica*) — busca y descarga música en audio MP3`,
+      `▸ *${p}yt video* (o *${p}youtube*, *${p}ytvid*) — busca y descarga video de YouTube con audio`,
     ],
   },
   {
@@ -679,14 +678,25 @@ const MENU_SECTIONS = [
     lines: (p) => [
       '✂️ *Editar*',
       `▸ *${p}r1* a *${p}r5* — recorta en cuadrado una imagen, video o sticker`,
-      `▸ *${p}borde* — quita los bordes blancos de un sticker`,
-      `▸ *${p}robar Nombre* o *${p}robar Nombre | Autor* — cambia el paquete/autor de un sticker`,
-      `▸ *${p}toimg* — convierte un sticker en imagen o video`,
+      `▸ *${p}borde* (o *${p}sinborde*) — quita los bordes blancos de un sticker o imagen`,
+      `▸ *${p}robar Nombre* / *${p}robar Nombre | Autor* / *${p}robar |* (o *${p}wm*) — cambia o quita paquete/autor`,
+      `▸ *${p}toimg* (o *${p}tovid*, *${p}aimg*, *${p}avid*) — convierte un sticker en imagen o video`,
       '',
       '🧩 *Extras* (se pegan al final del comando)',
       `▸ *-border* — quita franjas negras _(ej: ${p}s1-border)_`,
       '▸ *-border2* — las quita aunque tengan texto encima',
       '▸ *-tk0* — deja la pantalla final de TikTok',
+    ],
+  },
+  {
+    key: 'auto',
+    aliases: ['auto', 'automatico', 'automaticos', 'autoson', 'autodl', 'utilidad', 'otros'],
+    lines: (p) => [
+      '🤖 *Modos automáticos y utilidad*',
+      `▸ *${p}autoson* / *${p}autosoff* (o *${p}autostickeron* / *${p}autostickeroff*) — convierte fotos, videos, GIFs y enlaces (TikTok, YouTube, IG, X, FB, Reddit, Pinterest) en sticker automáticamente solo para ti`,
+      `▸ *${p}autodlon* / *${p}autodloff* — descarga videos de enlaces automáticamente solo para ti`,
+      `▸ *${p}id* (o *${p}gid*) — muestra el ID del chat o tu ID en privado`,
+      `▸ *${p}menu* (o *.menu*, *${p}help*, *${p}ayuda*, *${p}comandos*) — muestra este menú`,
     ],
   },
 ];
@@ -722,7 +732,7 @@ function menuDisplayName(pushName) {
   return [...clean].slice(0, 25).join('');
 }
 
-function buildHelpText({ isSelf = false, pushName = '', section = null } = {}) {
+function buildHelpText({ isSelf = false, isOwner = false, pushName = '', section = null } = {}) {
   const prefixes = CONFIG.commandPrefixes?.length ? CONFIG.commandPrefixes : DEFAULT_CONFIG.commandPrefixes;
   const p = prefixes[0] || '/';
   const otherPrefixes = prefixes.filter((x) => x !== p);
@@ -760,14 +770,14 @@ function buildHelpText({ isSelf = false, pushName = '', section = null } = {}) {
   if (otherPrefixes.length) {
     lines.push('', `_También sirven ${otherPrefixes.join(' ')} en vez de ${p} · ${p}id muestra el ID del chat_`);
   }
-  if (isSelf) {
+  if (isSelf || isOwner) {
     lines.push(
       '',
-      '🔐 *Solo para el dueño del bot*',
-      '▸ *|permiso-on* / *|permiso-off* — activa o desactiva el bot en un grupo',
+      '🔐 *Solo para el dueño / cuenta del bot*',
+      '▸ *|permiso-on* / *|permiso-off* — activa o desactiva el bot en un grupo _(solo cuenta del bot)_',
       `▸ *${p}borderoff* / *${p}borderon* — quita siempre (o deja) las franjas negras en este chat`,
-      `▸ *${p}autodl-all-on* / *${p}autodl-all-off* — auto-descarga para todos en este chat`,
-      `▸ *${p}autosticker-all-on* / *${p}autosticker-all-off* — auto-sticker para todos en este chat`
+      `▸ *${p}autodl-all-on* / *${p}autodl-all-off* (o *${p}autodlallon* / *${p}autodlalloff*) — auto-descarga para todos en este chat`,
+      `▸ *${p}autosticker-all-on* / *${p}autosticker-all-off* (o *${p}autosallon* / *${p}autosalloff*) — auto-sticker (medios y enlaces) para todos en este chat`
     );
   }
   return lines.join('\n');
@@ -7955,7 +7965,7 @@ async function startBot() {
         clearPairingCodeFile();
         logLine(
           'INFO',
-          `[CONECTADO] Bot activo (${CONFIG.botNumber}) | Privado: ${CONFIG.privateOnlyOwnerAndSelf ? 'solo dueño+propio' : 'todos'} | Grupos: ${CONFIG.respondInGroupsOnlySelf ? `por permiso (|permiso-on) · ${dynamicAllowedGroups.size + CONFIG.allowedGroupJids.length} habilitado(s) · ACK ${CONFIG.groupAckMode} · cooldown ${Math.round(CONFIG.groupUserCooldownMs / 1000)}s` : 'desactivado'} | Tope/min: ${CONFIG.maxStickersPerMinutePerUser || '∞'} por usuario · ${CONFIG.maxStickersPerMinuteGlobal || '∞'} total | Prefijos: ${CONFIG.commandPrefixes.join(' ')} | Comandos: /s1..7, /largo[1..7], /medio[1..7], /nitido[1..7], /loop[1..7], /fijo[1..7], /tktk, /dl, /descargar, /r1..5, /brat, /bratvid, /brat-voz/-mujer/-es/-robot/-dora/-alex/-santa (experimental), /borde, /borderon, /borderoff, -border, -border2, /id, /menu (/help, .menu)`
+          `[CONECTADO] Bot activo (${CONFIG.botNumber}) | Privado: ${CONFIG.privateOnlyOwnerAndSelf ? 'solo dueño+propio' : 'todos'} | Grupos: ${CONFIG.respondInGroupsOnlySelf ? `por permiso (|permiso-on) · ${dynamicAllowedGroups.size + CONFIG.allowedGroupJids.length} habilitado(s) · ACK ${CONFIG.groupAckMode} · cooldown ${Math.round(CONFIG.groupUserCooldownMs / 1000)}s` : 'desactivado'} | Tope/min: ${CONFIG.maxStickersPerMinutePerUser || '∞'} por usuario · ${CONFIG.maxStickersPerMinuteGlobal || '∞'} total | Prefijos: ${CONFIG.commandPrefixes.join(' ')} | Comandos: /s1..7, /largo[1..7], /medio[1..7], /nitido[1..7], /loop[1..7], /fijo[1..7], /tktk, /dl, /descargar, /play, /yt, /robar, /toimg, /r1..5, /brat, /bratvid, /brat-voz/-mujer/-es/-robot/-dora/-alex/-santa (experimental), /borde, /borderon, /borderoff, /autoson, /autodlon, -border, -border2, -tk0, /id, /menu (/help, .menu)`
         );
       }
 
@@ -8362,8 +8372,10 @@ async function startBot() {
             const active = await waitForActiveSock();
             if (!active) return;
             await markMessageReadIfPrivate(active, msg);
+            const isOwner = await isOwnerOrSelfSender(active, msg);
             await sendHumanTextReply(active, jid, msg, buildHelpText({
               isSelf: msg.key.fromMe === true,
+              isOwner,
               pushName: msg.pushName,
               section,
             }));
