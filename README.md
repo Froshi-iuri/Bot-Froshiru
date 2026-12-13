@@ -256,7 +256,7 @@ En todos estos casos puedes **responder** a un mensaje que tenga el enlace o el 
 | `/menu sonido`, `/menu texto`, `/menu enlaces` o `/menu editar` | Solo esa parte del menú |
 | `/id` | Muestra el ID del chat o grupo. Escrito por privado desde tu número, muestra tu propio ID (útil para `OWNER_LIDS`) |
 | `/autodlon` / `/autodloff` | Activa/desactiva la descarga automática de enlaces **solo para ti** en ese chat (apagado por defecto) |
-| `/autostickeron` / `/autostickeroff` | Activa/desactiva convertir fotos, videos y GIFs en sticker (`/s1`) **solo para ti** en ese chat (también `/autoson` / `/autosoff`) |
+| `/autostickeron` / `/autostickeroff` | Activa/desactiva convertir fotos, videos, GIFs y enlaces (TikTok, YouTube, IG, X, FB, Reddit, Pinterest) en sticker (`/s1`) **solo para ti** en ese chat (también `/autoson` / `/autosoff`) |
 
 ### Comandos del dueño
 
@@ -269,7 +269,7 @@ Solo funcionan si los escribe la **cuenta del bot** (o el dueño, donde se indic
 | `/borderoff` | Dueño o cuenta del bot | Quita las franjas negras **siempre** en ese chat (como si todos usaran `-border`) |
 | `/borderon` | Dueño o cuenta del bot | Vuelve a dejarlas en ese chat |
 | `/autodl-all-on` / `/autodl-all-off` | Dueño o cuenta del bot | Activa/desactiva la auto-descarga de enlaces **para todos** en este chat |
-| `/autosticker-all-on` / `/autosticker-all-off` | Dueño o cuenta del bot | Activa/desactiva el auto-sticker **para todos** en este chat |
+| `/autosticker-all-on` / `/autosticker-all-off` | Dueño o cuenta del bot | Activa/desactiva el auto-sticker (medios y enlaces) **para todos** en este chat |
 
 ### Que el sticker no pierda el sonido
 

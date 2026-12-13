@@ -2329,6 +2329,47 @@ async function downloadTikTokMedia(url, jobDir) {
   }
 }
 
+async function downloadSocialMediaForSticker(url, platform, jobDir) {
+  if (platform === 'TikTok') {
+    return await downloadTikTokMedia(url, jobDir);
+  }
+
+  const outTemplate = path.join(jobDir, 'social_sticker.%(ext)s');
+  const ytDlpArgs = [
+    '--no-playlist',
+    '--no-warnings',
+    '--max-filesize', CONFIG.tiktokMaxFilesize,
+    '-f', 'b[vcodec^=h264][ext=mp4][width<=1280][height<=1280]/bv*[vcodec^=avc1][height<=720]+ba[acodec^=mp4a]/b[ext=mp4][width<=1280][height<=1280]/bv*[ext=mp4][height<=720]+ba[ext=m4a]/b[ext=mp4]/b',
+    '--merge-output-format', 'mp4',
+    '-o', outTemplate,
+    url,
+  ];
+  try {
+    await fs.access(CONFIG.downloadCookiesFile);
+    ytDlpArgs.splice(3, 0, '--cookies', CONFIG.downloadCookiesFile);
+  } catch {
+    // cookies opcional: si no existe, se ignora sin error
+  }
+
+  await execFileAsync('yt-dlp', ytDlpArgs, {
+    timeout: CONFIG.downloadTimeoutMs,
+    maxBuffer: 10 * 1024 * 1024,
+  });
+
+  const entries = await fs.readdir(jobDir);
+  const mediaFile = entries.find(
+    (name) => name.startsWith('social_sticker.') && !name.endsWith('.part') && !name.endsWith('.ytdl')
+  );
+  if (!mediaFile) {
+    throw new Error('yt-dlp no generó archivo de salida');
+  }
+  const fullPath = path.join(jobDir, mediaFile);
+  if (/\.(jpe?g|png|webp)$/i.test(mediaFile)) {
+    return { type: 'image', imagePath: fullPath, via: 'yt-dlp' };
+  }
+  return { type: 'video', videoPath: fullPath, via: 'yt-dlp' };
+}
+
 async function downloadSocialVideo(url, platform, jobDir) {
   const MAX = CONFIG.downloadMaxHeight;
   // Lado largo máximo (1080 → 1920) para no descartar videos verticales como 720x1280
@@ -3855,10 +3896,11 @@ async function sendHumanTextReply(sock, jid, quotedMsg, text) {
 
 function buildAckText(commandName, commandSpec, kind, sources, queuePos) {
   if (kind === 'tiktok') {
+    const plat = commandSpec?.platform || 'TikTok';
     if (queuePos > 1) {
-      return `Recibido (${commandName} · ${commandSpec.label}). En cola (#${queuePos}), descargando de TikTok y preparando tu sticker...`;
+      return `Recibido (${commandName} · ${commandSpec.label}). En cola (#${queuePos}), descargando de ${plat} y preparando tu sticker...`;
     }
-    return `Recibido (${commandName} · ${commandSpec.label}). Descargando de TikTok y preparando tu sticker...`;
+    return `Recibido (${commandName} · ${commandSpec.label}). Descargando de ${plat} y preparando tu sticker...`;
   }
 
   if (kind === 'sticker') {
@@ -5226,7 +5268,7 @@ async function handleStickerJob(msg, content, commandName, commandSpec, ackPromi
   }
 }
 
-async function handleTikTokStickerJob(msg, parsed, ackPromise = null) {
+async function handleSocialUrlStickerJob(msg, parsed, ackPromise = null) {
   const startedAt = Date.now();
   await refreshExternalConfig();
   const sock = await waitForActiveSock();
@@ -5235,6 +5277,7 @@ async function handleTikTokStickerJob(msg, parsed, ackPromise = null) {
     return;
   }
 
+  const platform = parsed.platform || 'TikTok';
   const jid = msg.key.remoteJid;
   if (!ackPromise) {
     await markMessageReadIfPrivate(sock, msg);
@@ -5268,8 +5311,8 @@ async function handleTikTokStickerJob(msg, parsed, ackPromise = null) {
 
   const steps = createStepTimer();
   try {
-    const media = await downloadTikTokMedia(parsed.url, jobDir);
-    steps.mark(`descarga TikTok (${media.via})`);
+    const media = await downloadSocialMediaForSticker(parsed.url, platform, jobDir);
+    steps.mark(`descarga ${platform} (${media.via})`);
     const wavPath = path.join(jobDir, 'clean.wav');
     const audioPath = path.join(jobDir, 'audio.ogg');
     const webpPath = path.join(jobDir, 'sticker.webp');
@@ -5278,7 +5321,10 @@ async function handleTikTokStickerJob(msg, parsed, ackPromise = null) {
     let audioResult = null;
     let isAnimated = false;
 
-    if (media.type === 'slideshow') {
+    if (media.type === 'image') {
+      isAnimated = false;
+      webpResult = await convertImageToWebp(media.imagePath, webpPath, parsed.commandSpec);
+    } else if (media.type === 'slideshow') {
       const hasAudio = Boolean(media.audioPath) && await hasAudioStream(media.audioPath);
       isAnimated = false;
       if (hasAudio) {
@@ -5322,12 +5368,12 @@ async function handleTikTokStickerJob(msg, parsed, ackPromise = null) {
     }
 
     if (audioResult && CONFIG.audioHardLimitBytes > 0 && audioResult.buffer.length > CONFIG.audioHardLimitBytes) {
-      logLine('WARN', `[SIN RESULTADO] [${jobTag(msg)}] ${parsed.commandName} -> ${jid} | audio de TikTok supera el límite | ${formatJobTiming(msg, startedAt)}`);
+      logLine('WARN', `[SIN RESULTADO] [${jobTag(msg)}] ${parsed.commandName} -> ${jid} | audio de ${platform} supera el límite | ${formatJobTiming(msg, startedAt)}`);
       await waitAfterAck(ackPromise, delayPromise);
       const sent = await (activeSock || sock).sendMessage(
         jid,
         {
-          text: `El audio de ese TikTok supera el límite configurado (${(CONFIG.audioHardLimitBytes / 1024).toFixed(0)} KB; salió en ${(audioResult.buffer.length / 1024).toFixed(0)} KB).`,
+          text: `El audio de ese video de ${platform} supera el límite configurado (${(CONFIG.audioHardLimitBytes / 1024).toFixed(0)} KB; salió en ${(audioResult.buffer.length / 1024).toFixed(0)} KB).`,
         },
         { quoted: msg }
       );
@@ -5349,12 +5395,12 @@ async function handleTikTokStickerJob(msg, parsed, ackPromise = null) {
       const sent = await (activeSock || sock).sendMessage(
         jid,
         {
-          text: `El sticker animado de ese TikTok superó el límite configurado (${(CONFIG.webpHardLimitBytes / 1024).toFixed(0)} KB; salió en ${(taggedWebp.length / 1024).toFixed(0)} KB). Prueba agregando *loop* o *fijo* al comando.`,
+          text: `El sticker animado de ese enlace de ${platform} superó el límite configurado (${(CONFIG.webpHardLimitBytes / 1024).toFixed(0)} KB; salió en ${(taggedWebp.length / 1024).toFixed(0)} KB). Prueba con un clip más corto.`,
         },
         { quoted: msg }
       );
       trackSentMessageId(sent?.key?.id);
-      logLine('WARN', `[LIMITE WEBP TIKTOK] [${jobTag(msg)}] ${parsed.commandName} -> ${jid} | ${(taggedWebp.length / 1024).toFixed(0)} KB (${formatVisualLogInfo(webpResult)}) | ${steps}`);
+      logLine('WARN', `[LIMITE WEBP SOCIAL] [${jobTag(msg)}] ${parsed.commandName} (${platform}) -> ${jid} | ${(taggedWebp.length / 1024).toFixed(0)} KB (${formatVisualLogInfo(webpResult)}) | ${steps}`);
       return;
     }
 
@@ -5384,22 +5430,23 @@ async function handleTikTokStickerJob(msg, parsed, ackPromise = null) {
     if (audioResult) {
       logLine(
         'INFO',
-        `[OK] [${jobTag(msg)}] ${parsed.commandName} (${parsed.commandSpec.label} · ${media.via}) -> ${jid} | audio ${audioResult.duration.toFixed(1)}s | WebP ${(taggedWebp.length / 1024).toFixed(0)} KB (${formatVisualLogInfo(webpResult)}) | Audio ${(audioResult.buffer.length / 1024).toFixed(0)} KB (${audioResult.bitrateKbps}k) | ${formatJobTiming(msg, startedAt)} | ${steps}`
+        `[OK] [${jobTag(msg)}] ${parsed.commandName} (${platform} · ${parsed.commandSpec.label} · ${media.via}) -> ${jid} | audio ${audioResult.duration.toFixed(1)}s | WebP ${(taggedWebp.length / 1024).toFixed(0)} KB (${formatVisualLogInfo(webpResult)}) | Audio ${(audioResult.buffer.length / 1024).toFixed(0)} KB (${audioResult.bitrateKbps}k) | ${formatJobTiming(msg, startedAt)} | ${steps}`
       );
     } else {
       logLine(
         'INFO',
-        `[OK] [${jobTag(msg)}] ${parsed.commandName} (${parsed.commandSpec.label} · ${media.via}) -> ${jid} | sin audio (${isAnimated ? 'animado' : 'estático'}) | WebP ${(taggedWebp.length / 1024).toFixed(0)} KB (${formatVisualLogInfo(webpResult)}) | ${formatJobTiming(msg, startedAt)} | ${steps}`
+        `[OK] [${jobTag(msg)}] ${parsed.commandName} (${platform} · ${parsed.commandSpec.label} · ${media.via}) -> ${jid} | sin audio (${isAnimated ? 'animado' : 'estático'}) | WebP ${(taggedWebp.length / 1024).toFixed(0)} KB (${formatVisualLogInfo(webpResult)}) | ${formatJobTiming(msg, startedAt)} | ${steps}`
       );
     }
   } catch (err) {
-    logLine('ERR', `[TIKTOK ERROR] [${jobTag(msg)}]`, err?.stack || err?.message || err, `| ${steps}`);
+    const errTag = platform === 'TikTok' ? 'TIKTOK ERROR' : 'SOCIAL STICKER ERROR';
+    logLine('ERR', `[${errTag}] [${jobTag(msg)}] (${platform})`, err?.stack || err?.message || err, `| ${steps}`);
     await waitAfterAck(ackPromise, delayPromise);
     const replySock = activeSock || sock;
     const sent = await replySock
       .sendMessage(
         jid,
-        { text: 'No pude descargar o convertir ese enlace de TikTok. Verifica que sea público y válido.' },
+        { text: `No pude descargar o convertir ese enlace de ${platform}. Verifica que sea público y válido.` },
         { quoted: msg }
       )
       .catch(() => null);
@@ -5415,6 +5462,10 @@ async function handleTikTokStickerJob(msg, parsed, ackPromise = null) {
     }
     await fs.rm(jobDir, { recursive: true, force: true }).catch(() => {});
   }
+}
+
+async function handleTikTokStickerJob(msg, parsed, ackPromise = null) {
+  return await handleSocialUrlStickerJob(msg, { ...parsed, platform: parsed.platform || 'TikTok' }, ackPromise);
 }
 
 async function handleCropMediaJob(msg, content, commandName, commandSpec, ackPromise = null, preResolved = undefined) {
@@ -8068,58 +8119,56 @@ async function startBot() {
         const hasKnownCommand = Boolean(parsedPrefix && isKnownCommand(firstToken));
 
         if (!hasKnownCommand) {
-          // 1) Auto-descarga de enlaces (si el chat o usuario activó autodl)
-          if (text && isAutoModeEnabledForMessage('dl', jid, msg)) {
-            const autoUrl = extractSupportedVideoUrl(text);
-            if (autoUrl) {
-              if (accessCheck.isGroup && !(await isExemptFromGroupCooldown(sock, msg))) {
-                if (!passesGroupUserCooldown(jid, msg)) continue;
-              }
-              const pendingHeavyAuto = processingQueue.pendingCount + downloadQueue.pendingCount;
-              if (!msg.key.fromMe && CONFIG.maxPendingQueue > 0 && pendingHeavyAuto >= CONFIG.maxPendingQueue) {
-                continue;
-              }
-              const limitAuto = await checkPerMinuteLimits(sock, msg, jid, accessCheck.isGroup);
-              if (!limitAuto.ok) continue;
+          const autoDlEnabled = Boolean(text && isAutoModeEnabledForMessage('dl', jid, msg));
+          const autoStickerEnabled = isAutoModeEnabledForMessage('sticker', jid, msg);
+          const autoUrl = (text && (autoDlEnabled || autoStickerEnabled))
+            ? extractSupportedVideoUrl(text)
+            : null;
+          const directMedia = autoStickerEnabled ? extractDirectMediaSources(msg, content) : null;
+          const wantAutoDl = Boolean(autoDlEnabled && autoUrl);
+          const wantAutoStickerMedia = Boolean(autoStickerEnabled && directMedia && directMedia.mode !== 'sticker');
+          const wantAutoStickerUrl = Boolean(autoStickerEnabled && !wantAutoStickerMedia && autoUrl);
 
-              const pAuto = CONFIG.commandPrefixes[0] || '/';
+          if (wantAutoDl || wantAutoStickerMedia || wantAutoStickerUrl) {
+            if (accessCheck.isGroup && !(await isExemptFromGroupCooldown(sock, msg))) {
+              if (!passesGroupUserCooldown(jid, msg)) continue;
+            }
+            const pendingHeavyAuto = processingQueue.pendingCount + downloadQueue.pendingCount;
+            if (!msg.key.fromMe && CONFIG.maxPendingQueue > 0 && pendingHeavyAuto >= CONFIG.maxPendingQueue) {
+              continue;
+            }
+            const limitAuto = await checkPerMinuteLimits(sock, msg, jid, accessCheck.isGroup);
+            if (!limitAuto.ok) continue;
+
+            const pAuto = CONFIG.commandPrefixes[0] || '/';
+            let sharedAck = null;
+
+            // 1) Auto-descarga de enlaces (si el chat o usuario activó autodl)
+            if (wantAutoDl) {
               const autoCmd = `${pAuto}dl`;
               const queuePosAuto = downloadQueue.activeCount + downloadQueue.pendingCount + 1;
-              const ackAuto = scheduleAckReply(
+              sharedAck = scheduleAckReply(
                 msg,
-                `Recibido (${autoCmd} · ${autoUrl.platform}). Descargando video en buena calidad...${queuePosAuto > 1 ? ` En cola (#${queuePosAuto})` : ''}`
+                wantAutoStickerUrl
+                  ? `Recibido (${autoCmd} + ${pAuto}s1 · ${autoUrl.platform}). Descargando video y preparando tu sticker...${queuePosAuto > 1 ? ` En cola (#${queuePosAuto})` : ''}`
+                  : `Recibido (${autoCmd} · ${autoUrl.platform}). Descargando video en buena calidad...${queuePosAuto > 1 ? ` En cola (#${queuePosAuto})` : ''}`
               );
               logLine(
                 'INFO',
                 `[COLA] [AUTO-DL] [${jobTag(msg)}] ${autoUrl.platform} de ${jid}${msg.key.fromMe ? ' (propio)' : ''} (posición: ${queuePosAuto})`
               );
-              downloadQueue.enqueue(() => handleVideoDownloadJob(msg, { url: autoUrl.url, platform: autoUrl.platform, commandName: autoCmd }, ackAuto));
-              continue;
+              downloadQueue.enqueue(() => handleVideoDownloadJob(msg, { url: autoUrl.url, platform: autoUrl.platform, commandName: autoCmd }, sharedAck));
             }
-          }
 
-          // 2) Auto-sticker de foto / video / GIF directo (ignora stickers ya hechos para no crear bucles)
-          if (isAutoModeEnabledForMessage('sticker', jid, msg)) {
-            const directMedia = extractDirectMediaSources(msg, content);
-            if (directMedia && directMedia.mode !== 'sticker') {
-              if (accessCheck.isGroup && !(await isExemptFromGroupCooldown(sock, msg))) {
-                if (!passesGroupUserCooldown(jid, msg)) continue;
-              }
-              const pendingHeavyAuto = processingQueue.pendingCount + downloadQueue.pendingCount;
-              if (!msg.key.fromMe && CONFIG.maxPendingQueue > 0 && pendingHeavyAuto >= CONFIG.maxPendingQueue) {
-                continue;
-              }
-              const limitAuto = await checkPerMinuteLimits(sock, msg, jid, accessCheck.isGroup);
-              if (!limitAuto.ok) continue;
-
-              const pAuto = CONFIG.commandPrefixes[0] || '/';
+            // 2) Auto-sticker de foto / video / GIF directo (ignora stickers ya hechos para no crear bucles)
+            if (wantAutoStickerMedia) {
               const autoCmd = `${pAuto}s1`;
               const baseSpecAuto = COMMANDS['/s1'];
               const finalSpecAuto = isBlackBarsAutoTrimChat(jid)
                 ? { ...baseSpecAuto, trimBlackBars: true, label: `${baseSpecAuto.label} sin bordes negros` }
                 : baseSpecAuto;
               const queuePosAuto = processingQueue.activeCount + processingQueue.pendingCount + 1;
-              const ackAuto = scheduleAckReply(
+              const ackAuto = sharedAck || scheduleAckReply(
                 msg,
                 buildAckText(autoCmd, finalSpecAuto, 'sticker', directMedia, queuePosAuto)
               );
@@ -8128,7 +8177,31 @@ async function startBot() {
                 `[COLA] [AUTO-STICKER] [${jobTag(msg)}] (${directMedia.mode}) de ${jid}${msg.key.fromMe ? ' (propio)' : ''} (posición: ${queuePosAuto})`
               );
               processingQueue.enqueue(() => handleStickerJob(msg, content, autoCmd, finalSpecAuto, ackAuto, directMedia));
-              continue;
+            } else if (wantAutoStickerUrl) {
+              // 3) Auto-sticker desde enlace compatible (TikTok, YouTube, Instagram, X, Facebook, Reddit, Pinterest)
+              const autoCmd = `${pAuto}s1`;
+              const baseSpecAuto = COMMANDS['/s1'];
+              const specAuto = {
+                ...baseSpecAuto,
+                strategy: 'fluid',
+                platform: autoUrl.platform,
+                trimBlackBars: isBlackBarsAutoTrimChat(jid) ? true : false,
+                label: `${autoUrl.platform} ${baseSpecAuto.posLabel}`,
+              };
+              const queuePosAuto = processingQueue.activeCount + processingQueue.pendingCount + 1;
+              const ackStickerUrl = sharedAck || scheduleAckReply(
+                msg,
+                buildAckText(autoCmd, specAuto, 'tiktok', null, queuePosAuto)
+              );
+              logLine(
+                'INFO',
+                `[COLA] [AUTO-STICKER URL] [${jobTag(msg)}] ${autoUrl.platform} de ${jid}${msg.key.fromMe ? ' (propio)' : ''} (posición: ${queuePosAuto})`
+              );
+              processingQueue.enqueue(() => handleSocialUrlStickerJob(
+                msg,
+                { commandName: autoCmd, url: autoUrl.url, platform: autoUrl.platform, commandSpec: specAuto },
+                ackStickerUrl
+              ));
             }
           }
 
@@ -8189,14 +8262,17 @@ async function startBot() {
 
           const globalSet = autoModeToggle.kind === 'dl' ? autoDlGlobalChats : autoStickerGlobalChats;
           const whatLabel = autoModeToggle.kind === 'dl' ? 'Auto-descarga de enlaces' : 'Auto-sticker';
+          const whatInputs = autoModeToggle.kind === 'dl'
+            ? 'enlaces compatibles'
+            : 'fotos, videos, GIFs o enlaces (TikTok, YouTube, IG, X, FB, Reddit, Pinterest)';
           const emoji = autoModeToggle.kind === 'dl' ? '📥' : '✨';
           let replyText;
           if (autoModeToggle.scope === 'chat') {
             replyText = autoModeToggle.enabled
-              ? `${emoji} *${whatLabel} ACTIVADO para todo este chat.*\nTodos los miembros que envíen ${autoModeToggle.kind === 'dl' ? 'enlaces compatibles' : 'fotos, videos o GIFs'} recibirán la respuesta automática.`
+              ? `${emoji} *${whatLabel} ACTIVADO para todo este chat.*\nTodos los miembros que envíen ${whatInputs} recibirán la respuesta automática.`
               : `${emoji} *${whatLabel} DESACTIVADO para todo este chat.*`;
           } else if (autoModeToggle.enabled) {
-            replyText = `${emoji} *${whatLabel} ACTIVADO solo para ti en este chat.*\nCada vez que envíes ${autoModeToggle.kind === 'dl' ? 'un enlace compatible' : 'una foto, video o GIF'}, se procesará automáticamente.`;
+            replyText = `${emoji} *${whatLabel} ACTIVADO solo para ti en este chat.*\nCada vez que envíes ${autoModeToggle.kind === 'dl' ? 'un enlace compatible' : 'una foto, video, GIF o enlace compatible'}, se procesará automáticamente.`;
           } else if (accessCheck.isGroup && globalSet.has(chatKey)) {
             replyText = `${emoji} Tu modo personal quedó desactivado, pero *${whatLabel}* sigue activo *para todo el grupo* (solo el dueño puede apagarlo globalmente).`;
           } else {
