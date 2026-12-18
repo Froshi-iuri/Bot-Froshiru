@@ -37,5 +37,8 @@ tts/venv/
 tts/voces/
 tts/kokoro/
 
+# Modelos ONNX de /nobg (/quitarfondo), los descarga el bot la primera vez
+bg_models/
+
 # Fuente de emojis de /brat (Noto Color Emoji, la descarga el bot)
 fonts/

@@ -116,6 +116,11 @@ const DEFAULT_CONFIG = {
   kokoroMaxChars: 150,
   ttsIdleMinutes: 10,
   ttsTimeoutMs: 90_000,
+  // Quitar fondo (/nobg / /quitarfondo) usando ONNX Runtime en tts/venv (CPU)
+  bgModelDir: './bg_models',
+  bgModelFile: './bg_models/silueta.onnx',
+  bgIdleMinutes: 10,
+  bgTimeoutMs: 60_000,
   authDir: path.resolve('./auth_session'),
   tempRoot: path.resolve('./tmp_jobs'),
   staticCoversDir: path.resolve('./static_covers'),
@@ -622,6 +627,9 @@ const SHAZAM_COMMANDS = new Set(['/shazam', '/idcancion', '/idcanción', '/quees
 // /ver / /viewonce: recupera foto, video o nota de voz enviada para ver una sola vez
 const VIEW_ONCE_COMMANDS = new Set(['/ver', '/viewonce', '/vo', '/abrir']);
 
+// /nobg / /quitarfondo: quita el fondo en fotos, stickers quietos o videos de imagen fija
+const NOBG_COMMANDS = new Set(['/nobg', '/quitarfondo', '/sinfondo', '/rmbg']);
+
 // /toimg / /tovid: convierte sticker estático a imagen PNG o animado a video MP4
 const TOIMG_COMMANDS = new Set(['/toimg', '/tovid', '/aimg', '/avid']);
 
@@ -710,10 +718,11 @@ const MENU_SECTIONS = [
   },
   {
     key: 'editar',
-    aliases: ['editar', 'recortar', 'recorte', 'extras', 'borde', 'bordes', 'robar', 'wm', 'toimg', 'tovid', 'efectos', 'efecto', 'bass', 'slowed', 'ver', 'viewonce'],
+    aliases: ['editar', 'recortar', 'recorte', 'extras', 'borde', 'bordes', 'robar', 'wm', 'toimg', 'tovid', 'efectos', 'efecto', 'bass', 'slowed', 'ver', 'viewonce', 'nobg', 'quitarfondo', 'sinfondo'],
     lines: (p) => [
       '✂️ *Editar y efectos de audio*',
       `▸ *${p}r1* a *${p}r5* — recorta en cuadrado una imagen, video o sticker`,
+      `▸ *${p}nobg* (o *${p}quitarfondo*, *${p}sinfondo*) — quita el fondo a fotos, stickers quietos o videos de imagen fija (con o sin audio)`,
       `▸ *${p}borde* (o *${p}sinborde*) — quita los bordes blancos de un sticker o imagen`,
       `▸ *${p}robar Nombre* / *${p}robar Nombre | Autor* / *${p}robar |* (o *${p}wm*) — cambia o quita paquete/autor`,
       `▸ *${p}toimg* (o *${p}tovid*, *${p}aimg*, *${p}avid*) — convierte un sticker en imagen o video`,
@@ -1623,7 +1632,13 @@ function resolveStickerAudio({ qKey = null, quotedMsg = null, quotedSticker = nu
 
 // Comandos que crean stickers (no /tktk, /dl, /r ni /borde)
 function isStickerCreationCommand(cmd) {
-  return Boolean(COMMANDS[cmd] || LONG_STICKER_COMMANDS[cmd] || STATIC_STICKER_COMMANDS[cmd] || /^\/loop[1-7]?$/.test(cmd));
+  return Boolean(
+    COMMANDS[cmd]
+    || LONG_STICKER_COMMANDS[cmd]
+    || STATIC_STICKER_COMMANDS[cmd]
+    || NOBG_COMMANDS.has(cmd)
+    || /^\/loop[1-7]?$/.test(cmd)
+  );
 }
 
 // Dueño o la propia cuenta del bot, tanto en privado como en grupos
@@ -4216,6 +4231,13 @@ function buildAckText(commandName, commandSpec, kind, sources, queuePos) {
     return `Recibido (${commandName}). Recuperando archivo...`;
   }
 
+  if (kind === 'nobg') {
+    if (queuePos > 1) {
+      return `Recibido (${commandName}). En cola (#${queuePos}), quitando fondo...`;
+    }
+    return `Recibido (${commandName}). Quitando fondo...`;
+  }
+
   if (kind === 'toimg') {
     if (queuePos > 1) {
       return `Recibido (${commandName}). En cola (#${queuePos}), convirtiendo sticker...`;
@@ -4330,7 +4352,7 @@ function scheduleReaction(msg, emoji) {
 function isKnownCommand(cmd) {
   if (!cmd) return false;
   if (['/id', '/gid', ...HELP_COMMANDS, '/brat', '/dl', '/descargar', '/borderon', '/borderoff'].includes(cmd)) return true;
-  if (STEAL_COMMANDS.has(cmd) || PLAY_COMMANDS.has(cmd) || YT_COMMANDS.has(cmd) || AUDIO_EXTRACT_COMMANDS.has(cmd) || SHAZAM_COMMANDS.has(cmd) || VIEW_ONCE_COMMANDS.has(cmd) || TOIMG_COMMANDS.has(cmd)) return true;
+  if (STEAL_COMMANDS.has(cmd) || PLAY_COMMANDS.has(cmd) || YT_COMMANDS.has(cmd) || AUDIO_EXTRACT_COMMANDS.has(cmd) || SHAZAM_COMMANDS.has(cmd) || VIEW_ONCE_COMMANDS.has(cmd) || NOBG_COMMANDS.has(cmd) || TOIMG_COMMANDS.has(cmd)) return true;
   if (AUDIO_EFFECT_COMMANDS[cmd] || AUTO_MODE_TOGGLE_COMMANDS[cmd]) return true;
   if (BRAT_VOICE_COMMANDS[cmd] || BRAT_ANIM_COMMANDS.has(cmd)) return true;
   if (/^\/tktk[1-7]?$/.test(cmd) || /^\/loop[1-7]?$/.test(cmd)) return true;
@@ -8656,6 +8678,614 @@ async function handleViewOnceJob(msg, content, commandName, ackPromise = null, p
   }
 }
 
+// ---------- Quitar fondo (/nobg / /quitarfondo) con ONNX Runtime en CPU (tts/venv) ----------
+const BG_WORKER_SCRIPT = path.resolve('./bg/bg_worker.py');
+const BG_MODEL_SOURCES = [
+  {
+    file: 'silueta.onnx',
+    url: 'https://github.com/danielgatis/rembg/releases/download/v0.0.0/silueta.onnx',
+  },
+  {
+    file: 'u2netp.onnx',
+    url: 'https://github.com/danielgatis/rembg/releases/download/v0.0.0/u2netp.onnx',
+  },
+];
+
+let bgProc = null;
+let bgStdoutBuf = '';
+let bgStderrTail = '';
+let bgNextId = 1;
+let bgIdleTimer = null;
+const bgPending = new Map();
+let bgModelDownloadPromise = null;
+
+function failBgPending(err) {
+  for (const [id, pending] of bgPending) {
+    clearTimeout(pending.timer);
+    pending.reject(err);
+    bgPending.delete(id);
+  }
+}
+
+function startBgWorker() {
+  const python = resolveTtsPython();
+  if (!existsSync(python) || !existsSync(BG_WORKER_SCRIPT)) throw new Error('BG_NOT_INSTALLED');
+
+  const proc = spawn(python, [BG_WORKER_SCRIPT], {
+    stdio: ['pipe', 'pipe', 'pipe'],
+    env: { ...process.env, PYTHONUTF8: '1', PYTHONIOENCODING: 'utf-8' },
+    windowsHide: true,
+  });
+  try {
+    os.setPriority(proc.pid, os.constants.priority.PRIORITY_BELOW_NORMAL);
+  } catch {}
+  bgStdoutBuf = '';
+  bgStderrTail = '';
+  proc.stdout.setEncoding('utf8');
+  proc.stdout.on('data', (chunk) => {
+    bgStdoutBuf += chunk;
+    let nl;
+    while ((nl = bgStdoutBuf.indexOf('\n')) >= 0) {
+      const line = bgStdoutBuf.slice(0, nl).trim();
+      bgStdoutBuf = bgStdoutBuf.slice(nl + 1);
+      if (!line) continue;
+      let reply;
+      try {
+        reply = JSON.parse(line);
+      } catch {
+        continue;
+      }
+      const pending = bgPending.get(reply.id);
+      if (!pending) continue;
+      bgPending.delete(reply.id);
+      clearTimeout(pending.timer);
+      if (reply.ok) pending.resolve();
+      else pending.reject(new Error(`BG_FAILED: ${reply.error || 'sin detalle'}`));
+    }
+  });
+  proc.stderr.setEncoding('utf8');
+  proc.stderr.on('data', (chunk) => {
+    bgStderrTail = (bgStderrTail + chunk).slice(-2000);
+  });
+  const onEnd = (reason) => {
+    if (bgProc === proc) bgProc = null;
+    if (bgPending.size) {
+      const detail = bgStderrTail.trim().split('\n').slice(-3).join(' | ');
+      logLine('ERR', `[NOBG] El proceso de fondo terminó (${reason})${detail ? `: ${detail}` : ''}`);
+      failBgPending(new Error('BG_WORKER_EXIT'));
+    }
+  };
+  proc.on('exit', (code) => onEnd(`código ${code}`));
+  proc.on('error', (err) => onEnd(err?.message || String(err)));
+  bgProc = proc;
+  logLine('INFO', '[NOBG] Proceso de recorte de fondo iniciado');
+}
+
+function stopBgWorker() {
+  if (bgIdleTimer) {
+    clearTimeout(bgIdleTimer);
+    bgIdleTimer = null;
+  }
+  const proc = bgProc;
+  bgProc = null;
+  if (!proc) return;
+  try {
+    proc.stdin.end();
+  } catch {}
+  setTimeout(() => {
+    try {
+      proc.kill();
+    } catch {}
+  }, 5_000).unref();
+}
+
+function scheduleBgIdleStop() {
+  if (bgIdleTimer) clearTimeout(bgIdleTimer);
+  bgIdleTimer = setTimeout(() => {
+    bgIdleTimer = null;
+    if (bgPending.size === 0 && bgProc) {
+      logLine('INFO', '[NOBG] Proceso de fondo cerrado por inactividad');
+      stopBgWorker();
+    }
+  }, (CONFIG.bgIdleMinutes || 10) * 60_000);
+  bgIdleTimer.unref();
+}
+
+async function ensureBgModel() {
+  const configured = path.resolve(CONFIG.bgModelFile || './bg_models/silueta.onnx');
+  if (existsSync(configured)) return configured;
+
+  const dir = path.resolve(CONFIG.bgModelDir || './bg_models');
+  for (const src of BG_MODEL_SOURCES) {
+    const candidate = path.join(dir, src.file);
+    if (existsSync(candidate)) return candidate;
+  }
+
+  if (!bgModelDownloadPromise) {
+    bgModelDownloadPromise = (async () => {
+      await fs.mkdir(dir, { recursive: true });
+      let lastErr = null;
+      for (const src of BG_MODEL_SOURCES) {
+        const destPath = path.join(dir, src.file);
+        const tmpPath = `${destPath}.descargando`;
+        try {
+          logLine('INFO', `[NOBG] Descargando modelo ${src.file} (solo la primera vez)...`);
+          const res = await fetch(src.url, { signal: AbortSignal.timeout(3 * 60_000) });
+          if (!res.ok) throw new Error(`HTTP ${res.status}`);
+          const data = Buffer.from(await res.arrayBuffer());
+          if (data.length < 1_000_000) throw new Error('Archivo descargado demasiado pequeño');
+          await fs.writeFile(tmpPath, data);
+          await fs.rename(tmpPath, destPath);
+          logLine('INFO', `[NOBG] Modelo ${src.file} listo (${(data.length / (1024 * 1024)).toFixed(1)} MB).`);
+          return destPath;
+        } catch (err) {
+          lastErr = err;
+          await fs.rm(tmpPath, { force: true }).catch(() => {});
+          logLine('WARN', `[NOBG] No se pudo descargar ${src.file}: ${err?.message || err}`);
+        }
+      }
+      throw new Error(`BG_MODEL_DOWNLOAD_FAILED: ${lastErr?.message || 'sin detalle'}`);
+    })().finally(() => {
+      bgModelDownloadPromise = null;
+    });
+  }
+  return await bgModelDownloadPromise;
+}
+
+async function runBgMaskWorker(modelPath, inRgbPath, outMaskPath, size = 320) {
+  if (!bgProc) startBgWorker();
+  if (bgIdleTimer) clearTimeout(bgIdleTimer);
+
+  const id = bgNextId++;
+  const proc = bgProc;
+  try {
+    await new Promise((resolve, reject) => {
+      const timer = setTimeout(() => {
+        bgPending.delete(id);
+        reject(new Error('BG_TIMEOUT'));
+        if (bgProc === proc) stopBgWorker();
+      }, CONFIG.bgTimeoutMs || 60_000);
+      bgPending.set(id, { resolve, reject, timer });
+      proc.stdin.write(`${JSON.stringify({ id, model: modelPath, in_rgb: inRgbPath, out_mask: outMaskPath, size })}\n`);
+    });
+  } finally {
+    scheduleBgIdleStop();
+  }
+}
+
+async function removeImageBackgroundToPng(inputPath, outPngPath, jobDir, { modelPath = null } = {}) {
+  const sharp = await getSharp();
+  const resolvedModel = modelPath || await ensureBgModel();
+  const MODEL_SIZE = 320;
+
+  const { data: origRgb, info: origInfo } = await sharp(inputPath)
+    .rotate()
+    .removeAlpha()
+    .raw()
+    .toBuffer({ resolveWithObject: true });
+
+  const width = origInfo.width || 512;
+  const height = origInfo.height || 512;
+
+  const inRgbPath = path.join(jobDir, 'nobg_in.rgb');
+  const outMaskPath = path.join(jobDir, 'nobg_out.mask');
+
+  const inRgbBuf = await sharp(origRgb, { raw: { width, height, channels: 3 } })
+    .resize(MODEL_SIZE, MODEL_SIZE, { fit: 'fill' })
+    .raw()
+    .toBuffer();
+  await fs.writeFile(inRgbPath, inRgbBuf);
+
+  await runBgMaskWorker(resolvedModel, inRgbPath, outMaskPath, MODEL_SIZE);
+  const maskBuf = await fs.readFile(outMaskPath);
+  if (maskBuf.length !== MODEL_SIZE * MODEL_SIZE) {
+    throw new Error('NOBG_INVALID_MASK');
+  }
+
+  let solidCount = 0;
+  let maxAlpha = 0;
+  for (let i = 0; i < maskBuf.length; i += 1) {
+    const v = maskBuf[i];
+    if (v >= 128) solidCount += 1;
+    if (v > maxAlpha) maxAlpha = v;
+  }
+  if (maxAlpha < 40 || (solidCount / maskBuf.length) < 0.004) {
+    throw new Error('NOBG_EMPTY_MASK');
+  }
+
+  const resizedMask = await sharp(maskBuf, { raw: { width: MODEL_SIZE, height: MODEL_SIZE, channels: 1 } })
+    .resize(width, height)
+    .raw()
+    .toBuffer();
+
+  const rgbaPng = await sharp(origRgb, { raw: { width, height, channels: 3 } })
+    .joinChannel(resizedMask, { raw: { width, height, channels: 1 } })
+    .png()
+    .toBuffer();
+
+  let croppedPng = rgbaPng;
+  try {
+    const trimmed = await sharp(rgbaPng).trim({ threshold: 10 }).png().toBuffer();
+    if (trimmed.length > 0) croppedPng = trimmed;
+  } catch {
+    croppedPng = rgbaPng;
+  }
+
+  const finalPng = await sharp(croppedPng)
+    .resize(512, 512, { fit: 'contain', background: { r: 0, g: 0, b: 0, alpha: 0 } })
+    .png()
+    .toBuffer();
+
+  await fs.writeFile(outPngPath, finalPng);
+  return { width: 512, height: 512, bytes: finalPng.length };
+}
+
+async function encodeTransparentPngToWebp(pngPath) {
+  const sharp = await getSharp();
+  const basePng = await fs.readFile(pngPath);
+  const qualities = [WEBP_TUNING.staticQuality, ...[65, 50, 35].filter((q) => q < WEBP_TUNING.staticQuality)];
+  let buffer = null;
+  for (const q of qualities) {
+    buffer = await sharp(basePng)
+      .webp({ quality: q, alphaQuality: 100, effort: 4 })
+      .toBuffer();
+    if (!(CONFIG.maxWebpBytes > 0 && buffer.length > CONFIG.maxWebpBytes)) {
+      break;
+    }
+  }
+  return { buffer, width: 512, height: 512 };
+}
+
+async function isVideoVisuallyStatic(videoPath, { endAt = null } = {}) {
+  const dur = await usableDuration(videoPath, endAt);
+  if (!Number.isFinite(dur) || dur < 0.4) {
+    return { isStatic: true, frameAt: 0, maxMae: 0, maxChangedPct: 0 };
+  }
+
+  const seeks = [0.08, 0.27, 0.46, 0.65, 0.84].map((f) => Math.max(0, Math.min(dur - 0.05, dur * f)));
+  const sampled = await Promise.all(
+    seeks.map(async (seekSec) => {
+      try {
+        const { stdout } = await execFileAsync('ffmpeg', [
+          '-hide_banner',
+          '-loglevel', 'error',
+          ...(seekSec > 0 ? ['-ss', seekSec.toFixed(3)] : []),
+          '-i', videoPath,
+          '-vf', 'scale=64:64:flags=fast_bilinear,format=gray',
+          '-frames:v', '1',
+          '-f', 'rawvideo',
+          'pipe:1',
+        ], { encoding: 'buffer', maxBuffer: 64 * 1024, timeout: 15_000, killSignal: 'SIGKILL' });
+        return stdout && stdout.length === 64 * 64 ? stdout : null;
+      } catch {
+        return null;
+      }
+    })
+  );
+
+  const frames = sampled.filter(Boolean);
+  if (frames.length < 2) {
+    return { isStatic: true, frameAt: 0, maxMae: 0, maxChangedPct: 0 };
+  }
+
+  const comparePair = (a, b) => {
+    let diffSum = 0;
+    let changed = 0;
+    const len = a.length;
+    for (let i = 0; i < len; i += 1) {
+      const d = Math.abs(a[i] - b[i]);
+      diffSum += d;
+      if (d > 22) changed += 1;
+    }
+    return { mae: diffSum / len, changedPct: changed / len };
+  };
+
+  const ref = frames[Math.floor(frames.length / 2)];
+  let maxMae = 0;
+  let maxChangedPct = 0;
+  for (let i = 0; i < frames.length; i += 1) {
+    const vsRef = comparePair(frames[i], ref);
+    if (vsRef.mae > maxMae) maxMae = vsRef.mae;
+    if (vsRef.changedPct > maxChangedPct) maxChangedPct = vsRef.changedPct;
+    if (i > 0) {
+      const vsPrev = comparePair(frames[i], frames[i - 1]);
+      if (vsPrev.mae > maxMae) maxMae = vsPrev.mae;
+      if (vsPrev.changedPct > maxChangedPct) maxChangedPct = vsPrev.changedPct;
+    }
+  }
+
+  return {
+    isStatic: maxMae <= 5.0 && maxChangedPct <= 0.05,
+    frameAt: seeks[1] ?? dur * 0.25,
+    maxMae,
+    maxChangedPct,
+  };
+}
+
+function buildNoBgMotionAlert(prefix = '/', isAnimatedSticker = false) {
+  const what = isAnimatedSticker
+    ? 'Ese sticker es *animado* (tiene movimiento)'
+    : 'Ese video tiene *movimiento*';
+  return [
+    `⚠️ ${what} y *${prefix}nobg* (*${prefix}quitarfondo*) no se puede usar en medios en movimiento.`,
+    '',
+    '✅ *Cómo usarlo:*',
+    `▸ Envía o responde a una *foto* con *${prefix}nobg* (también puedes combinarla citando un audio).`,
+    `▸ Responde a un *sticker estático* (quieto, con o sin sonido) con *${prefix}nobg*.`,
+    `▸ Envía o responde a un *video de imagen fija* (sin movimiento, con o sin música) con *${prefix}nobg*.`,
+  ].join('\n');
+}
+
+async function handleNoBgJob(msg, content, commandName, commandSpec, ackPromise = null, preResolved = undefined) {
+  const startedAt = Date.now();
+  await refreshExternalConfig();
+  const sock = await waitForActiveSock();
+  if (!sock) {
+    logLine('WARN', `[DESCARTADO] Sin conexión activa para ${commandName}`);
+    return;
+  }
+
+  const jid = msg.key.remoteJid;
+  const p = parseCommandPrefix(commandName)?.prefix || CONFIG.commandPrefixes[0] || '/';
+  const sources = preResolved !== undefined ? preResolved : resolveMediaSources(msg, content);
+
+  if (!ackPromise) {
+    await markMessageReadIfPrivate(sock, msg);
+  }
+
+  if (!sources) {
+    await sendQueue.enqueue(() => sendHumanTextReply(
+      sock,
+      jid,
+      msg,
+      `Usa *${p}nobg* (o *${p}quitarfondo*) con:\n▸ Una *foto* (sola o respondiendo a un audio)\n▸ Un *sticker estático* (quieto, con o sin sonido)\n▸ Un *video de imagen fija* (sin movimiento, con o sin música)`
+    ));
+    return;
+  }
+
+  if (!ackPromise) {
+    await sock.sendPresenceUpdate('composing', jid).catch(() => {});
+  }
+  const delayPromise = sleep(randomBetween(
+    CONFIG.minReplyDelayMs,
+    CONFIG.minReplyDelayMs + CONFIG.extraRandomDelayMs
+  ));
+  activeJobsByChat.set(jid, (activeJobsByChat.get(jid) || 0) + 1);
+
+  const jobDir = path.join(CONFIG.tempRoot, crypto.randomUUID());
+  await fs.mkdir(jobDir, { recursive: true });
+  const steps = createStepTimer();
+
+  const replyText = async (msgText) => {
+    await waitAfterAck(ackPromise, delayPromise);
+    const replySock = activeSock || sock;
+    await sendQueue.enqueue(async () => {
+      const sent = await replySock.sendMessage(jid, { text: msgText }, { quoted: msg }).catch(() => null);
+      trackSentMessageId(sent?.key?.id);
+    });
+  };
+
+  try {
+    let spec = { ...commandSpec };
+    const noBgPngPath = path.join(jobDir, 'nobg.png');
+    const wavPath = path.join(jobDir, 'clean.wav');
+    const audioPath = path.join(jobDir, 'audio.ogg');
+    let audioResult = null;
+
+    if (sources.mode === 'sticker') {
+      const rawSticker = await downloadBuffer(sock, sources.visualSource.key, sources.visualSource.message);
+      steps.mark(`descarga (${(rawSticker.length / 1024).toFixed(0)} KB)`);
+
+      const img = new Webp.Image();
+      await img.load(rawSticker);
+      if (img.hasAnim) {
+        logLine('INFO', `[NOBG RECHAZADO] [${jobTag(msg)}] sticker animado en ${jid}`);
+        await replyText(buildNoBgMotionAlert(p, true));
+        return;
+      }
+
+      const quoted = getQuotedContext(content);
+      const qKey = buildQuotedKey(msg, quoted);
+      const quotedSticker = getStickerFromMessage(quoted?.quotedMessage);
+      const resolvedAudio = quotedSticker
+        ? resolveStickerAudio({ qKey, quotedMsg: quoted?.quotedMessage, quotedSticker, rawSticker, webpImg: img })
+        : { audioMessage: sources.audioSource?.message?.audioMessage || null, audioKey: sources.audioSource?.key || null, exifSoundSha: extractExifSoundSha256FromImage(img) };
+
+      if (!resolvedAudio.audioMessage && resolvedAudio.exifSoundSha) {
+        await replyText(
+          `Ese sticker tiene sonido, pero WhatsApp quita el audio al citarlo cuando el bot no lo ha visto antes. Reenvía el sticker con sonido al chat y vuelve a responderle con *${commandName}*.`
+        );
+        return;
+      }
+
+      const sharp = await getSharp();
+      let srcPngPath = path.join(jobDir, 'sticker_src.png');
+      await sharp(rawSticker).png().toFile(srcPngPath);
+      spec = await applyBlackBarTrim(spec, srcPngPath, msg, { isImage: true });
+      if (spec.preCrop) {
+        const croppedPath = path.join(jobDir, 'sticker_cropped.png');
+        await runFfmpeg(['-y', '-i', srcPngPath, '-vf', `crop=${spec.preCrop.w}:${spec.preCrop.h}:${spec.preCrop.x}:${spec.preCrop.y}`, croppedPath]);
+        srcPngPath = croppedPath;
+      }
+
+      const tasks = [removeImageBackgroundToPng(srcPngPath, noBgPngPath, jobDir)];
+      let audioPromise = Promise.resolve(null);
+      if (resolvedAudio.audioMessage) {
+        audioPromise = (async () => {
+          const rawAudio = await downloadBuffer(sock, resolvedAudio.audioKey || qKey, { audioMessage: resolvedAudio.audioMessage });
+          const mime = String(resolvedAudio.audioMessage?.mimetype || '').toLowerCase();
+          const isOgg = rawAudio.subarray(0, 4).toString('ascii') === 'OggS' || mime.includes('ogg') || mime.includes('opus');
+          if (isOgg && (CONFIG.audioHardLimitBytes <= 0 || rawAudio.length <= CONFIG.audioHardLimitBytes)) {
+            return {
+              buffer: rawAudio,
+              duration: Math.max(1, Number(resolvedAudio.audioMessage?.seconds) || 1),
+              bitrateKbps: 'orig',
+            };
+          }
+          const rawAudioPath = path.join(jobDir, 'sticker_aud.media');
+          await fs.writeFile(rawAudioPath, rawAudio);
+          if (await hasAudioStream(rawAudioPath)) {
+            return await convertAudioToAdaptiveOggOpus(rawAudioPath, wavPath, audioPath);
+          }
+          return null;
+        })();
+      }
+      [, audioResult] = await Promise.all([...tasks, audioPromise]);
+      steps.mark('quitar fondo');
+    } else if (sources.mode === 'image' || sources.mode === 'image+audio') {
+      const hasAudioPair = Boolean(sources.audioSource);
+      const rawImg = await downloadBuffer(sock, sources.visualSource.key, sources.visualSource.message);
+      let imgPath = path.join(jobDir, 'image.media');
+      await fs.writeFile(imgPath, rawImg);
+
+      let audioInputPath = null;
+      if (hasAudioPair) {
+        const rawAud = await downloadBuffer(sock, sources.audioSource.key, sources.audioSource.message);
+        audioInputPath = path.join(jobDir, 'audio_in.media');
+        await fs.writeFile(audioInputPath, rawAud);
+        steps.mark(`descarga (${((rawImg.length + rawAud.length) / 1024).toFixed(0)} KB)`);
+      } else {
+        steps.mark(`descarga (${(rawImg.length / 1024).toFixed(0)} KB)`);
+      }
+
+      spec = await applyBlackBarTrim(spec, imgPath, msg, { isImage: true });
+      if (spec.preCrop) {
+        const croppedPath = path.join(jobDir, 'image_cropped.png');
+        await runFfmpeg(['-y', '-i', imgPath, '-vf', `crop=${spec.preCrop.w}:${spec.preCrop.h}:${spec.preCrop.x}:${spec.preCrop.y}`, croppedPath]);
+        imgPath = croppedPath;
+      }
+
+      let audioOutroSpec = spec;
+      if (audioInputPath && (sources.audioSource.message?.videoMessage || isVideoDocument(sources.audioSource.message?.documentMessage))) {
+        audioOutroSpec = await applyTikTokOutroTrim(spec, audioInputPath, msg);
+      }
+
+      const [_, audRes] = await Promise.all([
+        removeImageBackgroundToPng(imgPath, noBgPngPath, jobDir),
+        audioInputPath && (await hasAudioStream(audioInputPath))
+          ? convertAudioToAdaptiveOggOpus(audioInputPath, wavPath, audioPath, CONFIG.maxAudioBytes, { endAt: audioOutroSpec.endAt })
+          : Promise.resolve(null),
+      ]);
+      audioResult = audRes;
+      steps.mark('quitar fondo');
+    } else if (sources.mode === 'video') {
+      const rawVid = await downloadBuffer(sock, sources.visualSource.key, sources.visualSource.message);
+      const vidPath = path.join(jobDir, 'video.media');
+      await fs.writeFile(vidPath, rawVid);
+      steps.mark(`descarga (${(rawVid.length / 1024).toFixed(0)} KB)`);
+
+      spec = await applyTikTokOutroTrim(spec, vidPath, msg);
+      const staticCheck = await isVideoVisuallyStatic(vidPath, { endAt: spec.endAt });
+      steps.mark(staticCheck.isStatic ? 'imagen fija' : 'con movimiento');
+
+      if (!staticCheck.isStatic) {
+        logLine('INFO', `[NOBG RECHAZADO] [${jobTag(msg)}] video con movimiento (mae=${staticCheck.maxMae.toFixed(1)}, changed=${(staticCheck.maxChangedPct * 100).toFixed(1)}%)`);
+        await replyText(buildNoBgMotionAlert(p, false));
+        return;
+      }
+
+      let framePath = path.join(jobDir, 'static_frame.png');
+      await runFfmpeg([
+        '-y',
+        ...(staticCheck.frameAt > 0 ? ['-ss', staticCheck.frameAt.toFixed(3)] : []),
+        '-i', vidPath,
+        '-frames:v', '1',
+        framePath,
+      ]);
+      spec = await applyBlackBarTrim(spec, framePath, msg, { isImage: true });
+      if (spec.preCrop) {
+        const croppedPath = path.join(jobDir, 'frame_cropped.png');
+        await runFfmpeg(['-y', '-i', framePath, '-vf', `crop=${spec.preCrop.w}:${spec.preCrop.h}:${spec.preCrop.x}:${spec.preCrop.y}`, croppedPath]);
+        framePath = croppedPath;
+      }
+
+      const hasAudio = await hasAudioStream(vidPath);
+      const [_, audRes] = await Promise.all([
+        removeImageBackgroundToPng(framePath, noBgPngPath, jobDir),
+        hasAudio
+          ? convertAudioToAdaptiveOggOpus(vidPath, wavPath, audioPath, CONFIG.maxAudioBytes, { endAt: spec.endAt })
+          : Promise.resolve(null),
+      ]);
+      audioResult = audRes;
+      steps.mark('quitar fondo');
+    } else {
+      await replyText(buildNoBgMotionAlert(p, false));
+      return;
+    }
+
+    if (audioResult && CONFIG.audioHardLimitBytes > 0 && audioResult.buffer.length > CONFIG.audioHardLimitBytes) {
+      await replyText(
+        `El audio es demasiado pesado (${(audioResult.buffer.length / 1024).toFixed(0)} KB; máximo ${(CONFIG.audioHardLimitBytes / 1024).toFixed(0)} KB).`
+      );
+      return;
+    }
+
+    const webpResult = await encodeTransparentPngToWebp(noBgPngPath);
+    const taggedWebp = await addStickerExif(
+      webpResult.buffer,
+      CONFIG.packName,
+      CONFIG.authorName,
+      audioResult ? computeSoundSha256(audioResult.buffer) : null
+    );
+    if (CONFIG.webpHardLimitBytes > 0 && taggedWebp.length > CONFIG.webpHardLimitBytes) {
+      await replyText(`El sticker superó el límite de WhatsApp (${(taggedWebp.length / 1024).toFixed(0)} KB).`);
+      return;
+    }
+
+    await waitAfterAck(ackPromise, delayPromise);
+    steps.mark('espera anti-ban');
+
+    const sendSock = (await waitForActiveSock()) || sock;
+    if (audioResult) {
+      await sendQueue.enqueue(() => sendAudioSticker(sendSock, jid, msg, {
+        webpBuffer: taggedWebp,
+        audioBuffer: audioResult.buffer,
+        durationSeconds: audioResult.duration,
+        isAnimated: false,
+        width: 512,
+        height: 512,
+      }));
+    } else {
+      await sendQueue.enqueue(() => sendPlainSticker(sendSock, jid, msg, {
+        webpBuffer: taggedWebp,
+        isAnimated: false,
+        width: 512,
+        height: 512,
+      }));
+    }
+    steps.mark('envío');
+
+    logLine(
+      'INFO',
+      `[OK] [${jobTag(msg)}] ${commandName} (${sources.mode}${audioResult ? ' + audio' : ''}) -> ${jid} | WebP ${(taggedWebp.length / 1024).toFixed(0)} KB${audioResult ? ` | Audio ${(audioResult.buffer.length / 1024).toFixed(0)} KB (${audioResult.duration.toFixed(1)}s)` : ''} | ${formatJobTiming(msg, startedAt)} | ${steps}`
+    );
+  } catch (err) {
+    const m = String(err?.message || err || '');
+    let userMsg = 'No pude quitar el fondo de esa imagen. Intenta de nuevo en unos segundos.';
+    if (m === 'BG_NOT_INSTALLED') {
+      userMsg = 'Falta el entorno de Python para quitar el fondo (`tts/venv` con `onnxruntime`).';
+    } else if (m.startsWith('BG_MODEL_DOWNLOAD_FAILED')) {
+      userMsg = 'No pude descargar el modelo para quitar el fondo en este momento. Revisa tu conexión e intenta de nuevo.';
+    } else if (m === 'NOBG_EMPTY_MASK') {
+      userMsg = 'No detecté un sujeto claro para separar del fondo en esa imagen.';
+    } else if (m === 'BG_TIMEOUT') {
+      userMsg = 'Se agotó el tiempo quitando el fondo. Prueba con otra imagen.';
+    }
+    logLine('ERR', `[NOBG ERROR] [${jobTag(msg)}]`, err?.stack || m, `| ${steps}`);
+    await replyText(userMsg);
+  } finally {
+    const current = activeJobsByChat.get(jid) || 1;
+    const next = current - 1;
+    if (next <= 0) {
+      activeJobsByChat.delete(jid);
+      await (activeSock || sock).sendPresenceUpdate('paused', jid).catch(() => {});
+    } else {
+      activeJobsByChat.set(jid, next);
+    }
+    await fs.rm(jobDir, { recursive: true, force: true }).catch(() => {});
+  }
+}
+
 function parseStickerUrlFallback(msg, content, text, normalizedTokens, baseSpec, displayCommandName) {
   let found = extractSupportedVideoUrl(text);
   if (!found) {
@@ -9362,7 +9992,7 @@ async function startBot() {
         clearPairingCodeFile();
         logLine(
           'INFO',
-          `[CONECTADO] Bot activo (${CONFIG.botNumber}) | Privado: ${CONFIG.privateOnlyOwnerAndSelf ? 'solo dueño+propio' : 'todos'} | Grupos: ${CONFIG.respondInGroupsOnlySelf ? `por permiso (|permiso-on) · ${dynamicAllowedGroups.size + CONFIG.allowedGroupJids.length} habilitado(s) · ACK ${CONFIG.groupAckMode} · cooldown ${Math.round(CONFIG.groupUserCooldownMs / 1000)}s` : 'desactivado'} | Tope/min: ${CONFIG.maxStickersPerMinutePerUser || '∞'} por usuario · ${CONFIG.maxStickersPerMinuteGlobal || '∞'} total | Prefijos: ${CONFIG.commandPrefixes.join(' ')} | Comandos: /s1..7, /largo[1..7], /medio[1..7], /nitido[1..7], /loop[1..7], /fijo[1..7], /tktk, /dl, /descargar, /play, /yt, /audio, /shazam, /bass../lento, /ver, /robar, /toimg, /r1..5, /brat, /bratvid, /brat-voz/-mujer/-es/-robot/-dora/-alex/-santa (experimental), /borde, /borderon, /borderoff, /autoson, /autodlon, -border, -border2, -tk0, /id, /menu (/help, .menu)`
+          `[CONECTADO] Bot activo (${CONFIG.botNumber}) | Privado: ${CONFIG.privateOnlyOwnerAndSelf ? 'solo dueño+propio' : 'todos'} | Grupos: ${CONFIG.respondInGroupsOnlySelf ? `por permiso (|permiso-on) · ${dynamicAllowedGroups.size + CONFIG.allowedGroupJids.length} habilitado(s) · ACK ${CONFIG.groupAckMode} · cooldown ${Math.round(CONFIG.groupUserCooldownMs / 1000)}s` : 'desactivado'} | Tope/min: ${CONFIG.maxStickersPerMinutePerUser || '∞'} por usuario · ${CONFIG.maxStickersPerMinuteGlobal || '∞'} total | Prefijos: ${CONFIG.commandPrefixes.join(' ')} | Comandos: /s1..7, /largo[1..7], /medio[1..7], /nitido[1..7], /loop[1..7], /fijo[1..7], /tktk, /dl, /descargar, /play, /yt, /audio, /shazam, /bass../lento, /ver, /nobg, /robar, /toimg, /r1..5, /brat, /bratvid, /brat-voz/-mujer/-es/-robot/-dora/-alex/-santa (experimental), /borde, /borderon, /borderoff, /autoson, /autodlon, -border, -border2, -tk0, /id, /menu (/help, .menu)`
         );
       }
 
@@ -9997,6 +10627,21 @@ async function startBot() {
           continue;
         }
 
+        if (NOBG_COMMANDS.has(firstToken)) {
+          const noBgSources = resolveMediaSources(msg, content);
+          const noBgSpec = withBlackBarTrim({ ...POSITIONS[1], keepTikTokOutro, label: 'sin fondo' });
+          const queuePosN = processingQueue.activeCount + processingQueue.pendingCount + 1;
+          const ackPromise = noBgSources
+            ? scheduleAckReply(msg, buildAckText(displayFirstToken, noBgSpec, 'nobg', noBgSources, queuePosN))
+            : null;
+          logLine(
+            'INFO',
+            `[COLA] [${jobTag(msg)}] ${displayFirstToken} (${noBgSources?.mode || 'sin medio'}) de ${jid}${msg.key.fromMe ? ' (propio)' : ''} (posición: ${queuePosN})`
+          );
+          processingQueue.enqueue(() => handleNoBgJob(msg, content, displayFirstToken, noBgSpec, ackPromise, noBgSources));
+          continue;
+        }
+
         const loopCmd = parseLoopCommand(normalizedTokens);
 
         let longKey = firstToken;
@@ -10358,6 +11003,8 @@ function registerShutdownHandlers() {
     if (isShuttingDown) return;
     isShuttingDown = true;
     logLine('INFO', `[APAGADO] Señal ${signal} recibida, cerrando conexión...`);
+    stopVoiceWorker();
+    stopBgWorker();
     if (reconnectTimer) {
       clearTimeout(reconnectTimer);
       reconnectTimer = null;

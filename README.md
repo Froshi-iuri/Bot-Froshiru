@@ -247,6 +247,7 @@ En todos estos casos puedes **responder** a un mensaje que tenga el medio, stick
 |---|---|
 | `/r1` … `/r5` | Recorte cuadrado de una imagen, video, GIF o **sticker** (responde al sticker): 1 centro · 2 medio-arriba · 3 arriba · 4 medio-abajo · 5 abajo |
 | `/borde` (o `/sinborde`) | Quita los bordes blancos o transparentes de un sticker o imagen y lo devuelve como sticker |
+| `/nobg` (o `/quitarfondo`, `/sinfondo`, `/rmbg`) | Quita el fondo con IA local a fotos, stickers estáticos o **videos de imagen fija** (conservando audio si trae; rechaza videos/stickers con movimiento) |
 | `/robar Nombre` o `/robar Nombre \| Autor` | Cambia el nombre de paquete (y opcionalmente autor) de cualquier sticker citado, conservando animación y sonido (también `/wm`; `/robar \|` los quita) |
 | `/toimg` (o `/tovid`) | Convierte un sticker estático en imagen PNG o un sticker animado en video MP4 (conserva el sonido si trae) |
 | `/bass`, `/slowed`, `/nightcore`, `/grave`, `/ardilla`, `/robot`, `/eco`, `/8d`, `/rapido`, `/lento` | Aplica efectos al audio de una nota de voz (la devuelve como nota de voz), MP3, video, enlace o **sticker con sonido** |
