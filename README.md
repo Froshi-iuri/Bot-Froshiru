@@ -237,6 +237,7 @@ Igual que `/brat`, puedes responder a un mensaje con solo el comando para usar s
 | `/play canción` (o `/musica`) | Busca la canción oficial más precisa y la envía como audio MP3 | `/play bad bunny dtmf` |
 | `/yt video` (o `/youtube`) | Busca el video más preciso en YouTube y lo envía con audio (hasta 1080p y 95 MB) | `/yt bad bunny dtmf video oficial` |
 | `/audio` (o `/mp3`, `/tomp3`, `/extraeraudio`) | Extrae el audio en MP3 de un video, sticker con sonido o enlace compatible (incl. carruseles de TikTok) | `/audio https://vm.tiktok.com/...` |
+| `/shazam` (o `/idcancion`, `/quees`) | Identifica la canción de un audio, video, sticker con sonido o enlace (con portada y sugerencia para `/play`) | `/shazam` |
 
 En todos estos casos puedes **responder** a un mensaje que tenga el medio, sticker, enlace o texto escribiendo solo el comando (`/tktk`, `/dl`, `/play`, `/yt`, `/audio` o `/s1`–`/s7`).
 
@@ -248,13 +249,15 @@ En todos estos casos puedes **responder** a un mensaje que tenga el medio, stick
 | `/borde` (o `/sinborde`) | Quita los bordes blancos o transparentes de un sticker o imagen y lo devuelve como sticker |
 | `/robar Nombre` o `/robar Nombre \| Autor` | Cambia el nombre de paquete (y opcionalmente autor) de cualquier sticker citado, conservando animación y sonido (también `/wm`; `/robar \|` los quita) |
 | `/toimg` (o `/tovid`) | Convierte un sticker estático en imagen PNG o un sticker animado en video MP4 (conserva el sonido si trae) |
+| `/bass`, `/slowed`, `/nightcore`, `/grave`, `/ardilla`, `/robot`, `/eco`, `/8d`, `/rapido`, `/lento` | Aplica efectos al audio de una nota de voz (la devuelve como nota de voz), MP3, video, enlace o **sticker con sonido** |
+| `/ver` (o `/viewonce`, `/vo`, `/abrir`) | Recupera fotos, videos o notas de voz enviadas para "ver una sola vez" (disponible para cualquiera) |
 
 ### Utilidad
 
 | Comando | Qué hace |
 |---|---|
 | `/menu`, `.menu`, `/help` o `/ayuda` | Menú con todos los comandos. Saluda por el nombre y muestra cuánto lleva encendido el bot y cuántos pedidos hay en cola |
-| `/menu sonido`, `/menu texto`, `/menu enlaces` o `/menu editar` | Solo esa parte del menú |
+| `/menu sonido`, `/menu texto`, `/menu enlaces`, `/menu editar` o `/menu auto` | Solo esa parte del menú |
 | `/id` | Muestra el ID del chat o grupo. Escrito por privado desde tu número, muestra tu propio ID (útil para `OWNER_LIDS`) |
 | `/autodlon` / `/autodloff` | Activa/desactiva la descarga automática de enlaces **solo para ti** en ese chat (apagado por defecto) |
 | `/autostickeron` / `/autostickeroff` | Activa/desactiva convertir fotos, videos, GIFs y enlaces (TikTok, YouTube, IG, X, FB, Reddit, Pinterest) en sticker (`/s1`) **solo para ti** en ese chat (también `/autoson` / `/autosoff`) |

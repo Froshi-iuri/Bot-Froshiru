@@ -591,6 +591,37 @@ const YT_COMMANDS = new Set(['/yt', '/youtube', '/ytvid']);
 // /audio / /mp3: extrae audio MP3 de videos, stickers con sonido o enlaces
 const AUDIO_EXTRACT_COMMANDS = new Set(['/audio', '/mp3', '/tomp3', '/extraeraudio']);
 
+// Efectos de voz y audio por FFmpeg (sobre notas de voz, audios, videos, stickers con sonido o enlaces)
+const AUDIO_EFFECT_COMMANDS = {
+  '/bass': { key: 'bass', label: 'bajos reforzados', filter: 'aformat=channel_layouts=stereo,equalizer=f=60:width_type=h:width=60:g=14,equalizer=f=120:width_type=h:width=80:g=7,dynaudnorm', stereo: true },
+  '/bajos': { key: 'bass', label: 'bajos reforzados', filter: 'aformat=channel_layouts=stereo,equalizer=f=60:width_type=h:width=60:g=14,equalizer=f=120:width_type=h:width=80:g=7,dynaudnorm', stereo: true },
+  '/slowed': { key: 'slowed', label: 'slowed + reverb', filter: 'aformat=channel_layouts=stereo,aresample=44100,asetrate=44100*0.84,aresample=44100,aecho=0.8:0.88:60|90:0.35|0.25', stereo: true },
+  '/slow': { key: 'slowed', label: 'slowed + reverb', filter: 'aformat=channel_layouts=stereo,aresample=44100,asetrate=44100*0.84,aresample=44100,aecho=0.8:0.88:60|90:0.35|0.25', stereo: true },
+  '/nightcore': { key: 'nightcore', label: 'nightcore', filter: 'aformat=channel_layouts=stereo,aresample=44100,asetrate=44100*1.22,aresample=44100', stereo: true },
+  '/grave': { key: 'grave', label: 'voz grave', filter: 'aresample=44100,asetrate=44100*0.76,aresample=44100,atempo=1.22', stereo: false },
+  '/profundo': { key: 'grave', label: 'voz grave', filter: 'aresample=44100,asetrate=44100*0.76,aresample=44100,atempo=1.22', stereo: false },
+  '/deep': { key: 'grave', label: 'voz grave', filter: 'aresample=44100,asetrate=44100*0.76,aresample=44100,atempo=1.22', stereo: false },
+  '/ardilla': { key: 'ardilla', label: 'voz ardilla', filter: 'aresample=44100,asetrate=44100*1.42,aresample=44100,atempo=0.78', stereo: false },
+  '/chipmunk': { key: 'ardilla', label: 'voz ardilla', filter: 'aresample=44100,asetrate=44100*1.42,aresample=44100,atempo=0.78', stereo: false },
+  '/agudo': { key: 'ardilla', label: 'voz aguda', filter: 'aresample=44100,asetrate=44100*1.42,aresample=44100,atempo=0.78', stereo: false },
+  '/robot': { key: 'robot', label: 'voz robot', filter: null, stereo: false },
+  '/eco': { key: 'eco', label: 'eco / reverb', filter: 'aformat=channel_layouts=stereo,aecho=0.8:0.9:500|1000:0.3|0.2', stereo: true },
+  '/reverb': { key: 'eco', label: 'eco / reverb', filter: 'aformat=channel_layouts=stereo,aecho=0.8:0.9:500|1000:0.3|0.2', stereo: true },
+  '/8d': { key: '8d', label: 'audio 8D', filter: 'aformat=channel_layouts=stereo,apulsator=hz=0.125:amount=1', stereo: true },
+  '/rapido': { key: 'rapido', label: 'audio rápido', filter: 'atempo=1.5', stereo: false },
+  '/rápido': { key: 'rapido', label: 'audio rápido', filter: 'atempo=1.5', stereo: false },
+  '/fast': { key: 'rapido', label: 'audio rápido', filter: 'atempo=1.5', stereo: false },
+  '/x2': { key: 'rapido', label: 'audio rápido', filter: 'atempo=1.5', stereo: false },
+  '/lento': { key: 'lento', label: 'audio lento', filter: 'atempo=0.72', stereo: false },
+  '/despacio': { key: 'lento', label: 'audio lento', filter: 'atempo=0.72', stereo: false },
+};
+
+// /shazam / /idcancion: identifica canciones desde audio, video, sticker o enlace
+const SHAZAM_COMMANDS = new Set(['/shazam', '/idcancion', '/idcanción', '/quees', '/findsong']);
+
+// /ver / /viewonce: recupera foto, video o nota de voz enviada para ver una sola vez
+const VIEW_ONCE_COMMANDS = new Set(['/ver', '/viewonce', '/vo', '/abrir']);
+
 // /toimg / /tovid: convierte sticker estático a imagen PNG o animado a video MP4
 const TOIMG_COMMANDS = new Set(['/toimg', '/tovid', '/aimg', '/avid']);
 
@@ -666,7 +697,7 @@ const MENU_SECTIONS = [
   },
   {
     key: 'enlaces',
-    aliases: ['enlaces', 'enlace', 'links', 'link', 'descargas', 'descargar', 'dl', 'tiktok', 'play', 'musica', 'yt', 'youtube', 'ytvid', 'audio', 'mp3', 'tomp3'],
+    aliases: ['enlaces', 'enlace', 'links', 'link', 'descargas', 'descargar', 'dl', 'tiktok', 'play', 'musica', 'yt', 'youtube', 'ytvid', 'audio', 'mp3', 'tomp3', 'shazam', 'idcancion'],
     lines: (p) => [
       '📥 *Desde un enlace o búsqueda*',
       `▸ *${p}tktk enlace* (*${p}tktk1*–*7*, estilos *largo*/*medio*/*nitido*/*fijo*/*loop*) — TikTok en sticker con sonido`,
@@ -674,17 +705,20 @@ const MENU_SECTIONS = [
       `▸ *${p}play canción* (o *${p}musica*) — busca y descarga música en audio MP3`,
       `▸ *${p}yt video* (o *${p}youtube*, *${p}ytvid*) — busca y descarga video de YouTube con audio`,
       `▸ *${p}audio* (o *${p}mp3*, *${p}tomp3*) — extrae el audio en MP3 de videos, stickers con sonido o enlaces`,
+      `▸ *${p}shazam* (o *${p}idcancion*, *${p}quees*) — identifica la canción de un audio, video, sticker o enlace`,
     ],
   },
   {
     key: 'editar',
-    aliases: ['editar', 'recortar', 'recorte', 'extras', 'borde', 'bordes', 'robar', 'wm', 'toimg', 'tovid'],
+    aliases: ['editar', 'recortar', 'recorte', 'extras', 'borde', 'bordes', 'robar', 'wm', 'toimg', 'tovid', 'efectos', 'efecto', 'bass', 'slowed', 'ver', 'viewonce'],
     lines: (p) => [
-      '✂️ *Editar*',
+      '✂️ *Editar y efectos de audio*',
       `▸ *${p}r1* a *${p}r5* — recorta en cuadrado una imagen, video o sticker`,
       `▸ *${p}borde* (o *${p}sinborde*) — quita los bordes blancos de un sticker o imagen`,
       `▸ *${p}robar Nombre* / *${p}robar Nombre | Autor* / *${p}robar |* (o *${p}wm*) — cambia o quita paquete/autor`,
       `▸ *${p}toimg* (o *${p}tovid*, *${p}aimg*, *${p}avid*) — convierte un sticker en imagen o video`,
+      `▸ *Efectos de audio* (en notas de voz, audios, videos, stickers con sonido o enlaces): *${p}bass*, *${p}slowed*, *${p}nightcore*, *${p}grave*, *${p}ardilla*, *${p}robot*, *${p}eco*, *${p}8d*, *${p}rapido*, *${p}lento*`,
+      `▸ *${p}ver* (o *${p}viewonce*, *${p}vo*, *${p}abrir*) — recupera fotos, videos o audios de ver una sola vez`,
       '',
       '🧩 *Extras* (se pegan al final del comando)',
       `▸ *-border* — quita franjas negras _(ej: ${p}s1-border)_`,
@@ -1795,6 +1829,7 @@ function getQuotedContext(content) {
     stanzaId: ctx.stanzaId,
     participant: ctx.participant,
     quotedMessage: unwrapMessageContent(ctx.quotedMessage),
+    rawQuotedMessage: ctx.quotedMessage,
   };
 }
 
@@ -4160,6 +4195,27 @@ function buildAckText(commandName, commandSpec, kind, sources, queuePos) {
     return `Recibido (${commandName}). Extrayendo audio...`;
   }
 
+  if (kind === 'effect') {
+    if (queuePos > 1) {
+      return `Recibido (${commandName} · ${commandSpec.label}). En cola (#${queuePos}), aplicando efecto de audio...`;
+    }
+    return `Recibido (${commandName} · ${commandSpec.label}). Aplicando efecto de audio...`;
+  }
+
+  if (kind === 'shazam') {
+    if (queuePos > 1) {
+      return `Recibido (${commandName}). En cola (#${queuePos}), identificando canción...`;
+    }
+    return `Recibido (${commandName}). Identificando canción...`;
+  }
+
+  if (kind === 'viewonce') {
+    if (queuePos > 1) {
+      return `Recibido (${commandName}). En cola (#${queuePos}), recuperando archivo...`;
+    }
+    return `Recibido (${commandName}). Recuperando archivo...`;
+  }
+
   if (kind === 'toimg') {
     if (queuePos > 1) {
       return `Recibido (${commandName}). En cola (#${queuePos}), convirtiendo sticker...`;
@@ -4274,8 +4330,8 @@ function scheduleReaction(msg, emoji) {
 function isKnownCommand(cmd) {
   if (!cmd) return false;
   if (['/id', '/gid', ...HELP_COMMANDS, '/brat', '/dl', '/descargar', '/borderon', '/borderoff'].includes(cmd)) return true;
-  if (STEAL_COMMANDS.has(cmd) || PLAY_COMMANDS.has(cmd) || YT_COMMANDS.has(cmd) || AUDIO_EXTRACT_COMMANDS.has(cmd) || TOIMG_COMMANDS.has(cmd)) return true;
-  if (AUTO_MODE_TOGGLE_COMMANDS[cmd]) return true;
+  if (STEAL_COMMANDS.has(cmd) || PLAY_COMMANDS.has(cmd) || YT_COMMANDS.has(cmd) || AUDIO_EXTRACT_COMMANDS.has(cmd) || SHAZAM_COMMANDS.has(cmd) || VIEW_ONCE_COMMANDS.has(cmd) || TOIMG_COMMANDS.has(cmd)) return true;
+  if (AUDIO_EFFECT_COMMANDS[cmd] || AUTO_MODE_TOGGLE_COMMANDS[cmd]) return true;
   if (BRAT_VOICE_COMMANDS[cmd] || BRAT_ANIM_COMMANDS.has(cmd)) return true;
   if (/^\/tktk[1-7]?$/.test(cmd) || /^\/loop[1-7]?$/.test(cmd)) return true;
   return Boolean(
@@ -4734,8 +4790,97 @@ function extractDirectMediaSources(msg, content) {
 
 const MAX_MEDIA_CACHE_ENTRIES = 1500;
 const mediaMessageCache = new Map();
+const MAX_VIEW_ONCE_CACHE_ENTRIES = 500;
+const viewOnceCache = new Map();
 const REACTION_DEDUP_MS = 15_000;
 const recentReactionJobs = new Map();
+
+function extractViewOnceInnerMessage(rawMessage, { wrappedOnly = false } = {}) {
+  if (!rawMessage || typeof rawMessage !== 'object') return null;
+  if (rawMessage.deviceSentMessage?.message) {
+    return extractViewOnceInnerMessage(rawMessage.deviceSentMessage.message, { wrappedOnly });
+  }
+  if (rawMessage.ephemeralMessage?.message) {
+    return extractViewOnceInnerMessage(rawMessage.ephemeralMessage.message, { wrappedOnly });
+  }
+  const voContainer =
+    rawMessage.viewOnceMessage?.message
+    || rawMessage.viewOnceMessageV2?.message
+    || rawMessage.viewOnceMessageV2Extension?.message
+    || null;
+  if (voContainer) {
+    return extractViewOnceInnerMessage(voContainer, { wrappedOnly: false });
+  }
+
+  const pickValidMedia = (mediaObj, mediaType, keyField) => {
+    if (!mediaObj || typeof mediaObj !== 'object') return null;
+    if (wrappedOnly && !mediaObj.viewOnce) return null;
+    if (!mediaObj.mediaKey && !mediaObj.url && !mediaObj.directPath) return null;
+    return { mediaType, messageObj: mediaObj, keyField };
+  };
+
+  return (
+    pickValidMedia(rawMessage.imageMessage, 'image', 'imageMessage')
+    || pickValidMedia(rawMessage.videoMessage, 'video', 'videoMessage')
+    || pickValidMedia(rawMessage.audioMessage, 'audio', 'audioMessage')
+    || null
+  );
+}
+
+function cacheViewOnceMessageIfApplicable(msg) {
+  const id = msg?.key?.id;
+  const remoteJid = msg?.key?.remoteJid;
+  if (!id || !remoteJid || shouldIgnoreJid(remoteJid) || !msg?.message) return;
+
+  const inner = extractViewOnceInnerMessage(msg.message, { wrappedOnly: true });
+  if (!inner) return;
+
+  if (viewOnceCache.has(id)) {
+    viewOnceCache.delete(id);
+  } else if (viewOnceCache.size >= MAX_VIEW_ONCE_CACHE_ENTRIES) {
+    const oldestKey = viewOnceCache.keys().next().value;
+    if (oldestKey !== undefined) viewOnceCache.delete(oldestKey);
+  }
+  viewOnceCache.set(id, {
+    key: msg.key,
+    inner,
+    chatKey: chatKeyForBlackBars(remoteJid),
+    isGroup: isGroupJid(remoteJid),
+  });
+}
+
+function resolveViewOnceSource(msg, content) {
+  const quoted = getQuotedContext(content);
+  if (!quoted?.stanzaId) return null;
+
+  const remoteJid = msg?.key?.remoteJid;
+  const cached = viewOnceCache.get(quoted.stanzaId);
+  if (cached) {
+    const sameScope = cached.chatKey === chatKeyForBlackBars(remoteJid);
+    if (sameScope) {
+      return {
+        key: cached.key,
+        mediaType: cached.inner.mediaType,
+        mediaObj: cached.inner.messageObj,
+        keyField: cached.inner.keyField,
+      };
+    }
+  }
+
+  const qKey = buildQuotedKey(msg, quoted);
+  const directVo =
+    extractViewOnceInnerMessage(quoted.rawQuotedMessage, { wrappedOnly: true })
+    || extractViewOnceInnerMessage(quoted.quotedMessage, { wrappedOnly: true });
+  if (directVo && qKey) {
+    return {
+      key: qKey,
+      mediaType: directVo.mediaType,
+      mediaObj: directVo.messageObj,
+      keyField: directVo.keyField,
+    };
+  }
+  return null;
+}
 
 function cacheMediaMessageIfApplicable(msg, content) {
   const id = msg?.key?.id;
@@ -7694,6 +7839,120 @@ async function downloadSocialAudioWithYtDlp(url, jobDir) {
   return rawMp3Path;
 }
 
+async function acquireLocalAudioFromSource({ sock, msg, source, jobDir, steps, commandPrefix, commandLabel }) {
+  if (source.kind === 'media') {
+    const rawBuf = await downloadBuffer(sock, source.key, source.message);
+    const inputPath = path.join(jobDir, 'input.media');
+    await fs.writeFile(inputPath, rawBuf);
+    steps.mark(`descarga (${(rawBuf.length / 1024).toFixed(0)} KB)`);
+    if (!(await hasAudioStream(inputPath))) {
+      return { errorReply: 'Ese video o archivo no tiene pista de audio.' };
+    }
+    return {
+      inputPath,
+      ptt: Boolean(source.message?.audioMessage?.ptt),
+      isAlreadyMp3: false,
+      trimOpts: {},
+      stickerMeta: null,
+    };
+  }
+
+  if (source.kind === 'sticker') {
+    const rawSticker = await downloadBuffer(sock, source.qKey, { stickerMessage: source.sticker });
+    const img = new Webp.Image();
+    await img.load(rawSticker);
+    const resolvedAudio = resolveStickerAudio({
+      qKey: source.qKey,
+      quotedMsg: source.quotedMsg,
+      quotedSticker: source.sticker,
+      rawSticker,
+      webpImg: img,
+    });
+    if (!resolvedAudio.audioMessage && resolvedAudio.exifSoundSha) {
+      logLine('WARN', `[AUDIO STICKER] [${jobTag(msg)}] Sticker con sound-sha256 sin audio en cita ni en caché.`);
+      return {
+        errorReply: `Ese sticker tiene sonido, pero WhatsApp quita el audio al citarlo cuando el bot no lo ha visto antes. Reenvía el sticker con sonido al chat y vuelve a responderle con *${commandPrefix}${commandLabel}*.`,
+      };
+    }
+    if (!resolvedAudio.audioMessage) {
+      return { errorReply: 'Ese sticker no tiene sonido.' };
+    }
+    const rawAudio = await downloadBuffer(
+      sock,
+      resolvedAudio.audioKey || source.qKey,
+      { audioMessage: resolvedAudio.audioMessage }
+    );
+    const stickerAudioPath = path.join(jobDir, 'sticker_audio.media');
+    await fs.writeFile(stickerAudioPath, rawAudio);
+    steps.mark(`descarga sticker (${(rawAudio.length / 1024).toFixed(0)} KB)`);
+    if (!(await hasAudioStream(stickerAudioPath))) {
+      return { errorReply: 'Ese sticker no tiene sonido.' };
+    }
+    return {
+      inputPath: stickerAudioPath,
+      ptt: false,
+      isAlreadyMp3: false,
+      trimOpts: {},
+      stickerMeta: {
+        rawSticker,
+        isAnimated: Boolean(img.hasAnim),
+        width: img.width || source.sticker.width || 512,
+        height: img.height || source.sticker.height || 512,
+      },
+    };
+  }
+
+  if (source.kind === 'url') {
+    if (source.platform === 'TikTok') {
+      let usedTikWm = false;
+      if (!/\/photo\/\d+/i.test(source.url)) {
+        try {
+          const dlPath = await downloadSocialAudioWithYtDlp(source.url, jobDir);
+          steps.mark('descarga TikTok (yt-dlp)');
+          return { inputPath: dlPath, ptt: false, isAlreadyMp3: true, trimOpts: {}, stickerMeta: null };
+        } catch (ytErr) {
+          if (ytErr?.message === 'AUDIO_TOO_HEAVY') throw ytErr;
+          logLine('WARN', `[AUDIO TikTok yt-dlp fallback] ${ytErr?.message || ytErr}`);
+          usedTikWm = true;
+        }
+      } else {
+        usedTikWm = true;
+      }
+      if (usedTikWm) {
+        const ttMedia = await downloadTikTokWithTikWm(source.url, jobDir);
+        steps.mark(`descarga TikTok (${ttMedia.via})`);
+        if (ttMedia.type === 'slideshow') {
+          if (!ttMedia.audioPath || !(await hasAudioStream(ttMedia.audioPath))) {
+            return { errorReply: 'Ese enlace de TikTok no tiene pista de audio.' };
+          }
+          return {
+            inputPath: ttMedia.audioPath,
+            ptt: false,
+            isAlreadyMp3: false,
+            trimOpts: { startAt: ttMedia.audioStartAt, endAt: ttMedia.audioEndAt },
+            stickerMeta: null,
+          };
+        }
+        if (!(await hasAudioStream(ttMedia.videoPath))) {
+          return { errorReply: 'Ese enlace de TikTok no tiene pista de audio.' };
+        }
+        return {
+          inputPath: ttMedia.videoPath,
+          ptt: false,
+          isAlreadyMp3: false,
+          trimOpts: {},
+          stickerMeta: null,
+        };
+      }
+    }
+    const dlPath = await downloadSocialAudioWithYtDlp(source.url, jobDir);
+    steps.mark(`descarga ${source.platform} (yt-dlp)`);
+    return { inputPath: dlPath, ptt: false, isAlreadyMp3: true, trimOpts: {}, stickerMeta: null };
+  }
+
+  return { errorReply: 'No se encontró una fuente de audio válida.' };
+}
+
 async function handleAudioExtractJob(msg, content, commandName, text, ackPromise = null, preResolved = undefined) {
   const startedAt = Date.now();
   await refreshExternalConfig();
@@ -7745,95 +8004,24 @@ async function handleAudioExtractJob(msg, content, commandName, text, ackPromise
   };
 
   try {
-    let mp3Path = path.join(jobDir, 'audio_out.mp3');
+    const acquired = await acquireLocalAudioFromSource({
+      sock,
+      msg,
+      source,
+      jobDir,
+      steps,
+      commandPrefix: p,
+      commandLabel: 'audio',
+    });
+    if (acquired.errorReply) {
+      await replyText(acquired.errorReply);
+      return;
+    }
 
-    if (source.kind === 'media') {
-      const rawBuf = await downloadBuffer(sock, source.key, source.message);
-      const inputPath = path.join(jobDir, 'input.media');
-      await fs.writeFile(inputPath, rawBuf);
-      steps.mark(`descarga (${(rawBuf.length / 1024).toFixed(0)} KB)`);
-      if (!(await hasAudioStream(inputPath))) {
-        await replyText('Ese video o archivo no tiene pista de audio.');
-        return;
-      }
-      mp3Path = await extractAudioToMp3(inputPath, mp3Path);
+    let mp3Path = acquired.inputPath;
+    if (!acquired.isAlreadyMp3) {
+      mp3Path = await extractAudioToMp3(acquired.inputPath, path.join(jobDir, 'audio_out.mp3'), acquired.trimOpts || {});
       steps.mark('MP3');
-    } else if (source.kind === 'sticker') {
-      const rawSticker = await downloadBuffer(sock, source.qKey, { stickerMessage: source.sticker });
-      const img = new Webp.Image();
-      await img.load(rawSticker);
-      const resolvedAudio = resolveStickerAudio({
-        qKey: source.qKey,
-        quotedMsg: source.quotedMsg,
-        quotedSticker: source.sticker,
-        rawSticker,
-        webpImg: img,
-      });
-      if (!resolvedAudio.audioMessage && resolvedAudio.exifSoundSha) {
-        logLine('WARN', `[AUDIO STICKER] [${jobTag(msg)}] Sticker con sound-sha256 sin audio en cita ni en caché.`);
-        await replyText(
-          `Ese sticker tiene sonido, pero WhatsApp quita el audio al citarlo cuando el bot no lo ha visto antes. Reenvía el sticker con sonido al chat y vuelve a responderle con *${p}audio*.`
-        );
-        return;
-      }
-      if (!resolvedAudio.audioMessage) {
-        await replyText('Ese sticker no tiene sonido.');
-        return;
-      }
-      const rawAudio = await downloadBuffer(
-        sock,
-        resolvedAudio.audioKey || source.qKey,
-        { audioMessage: resolvedAudio.audioMessage }
-      );
-      const stickerAudioPath = path.join(jobDir, 'sticker_audio.media');
-      await fs.writeFile(stickerAudioPath, rawAudio);
-      steps.mark(`descarga sticker (${(rawAudio.length / 1024).toFixed(0)} KB)`);
-      if (!(await hasAudioStream(stickerAudioPath))) {
-        await replyText('Ese sticker no tiene sonido.');
-        return;
-      }
-      mp3Path = await extractAudioToMp3(stickerAudioPath, mp3Path);
-      steps.mark('MP3');
-    } else if (source.kind === 'url') {
-      if (source.platform === 'TikTok') {
-        let usedTikWm = false;
-        if (!/\/photo\/\d+/i.test(source.url)) {
-          try {
-            mp3Path = await downloadSocialAudioWithYtDlp(source.url, jobDir);
-            steps.mark('descarga TikTok (yt-dlp)');
-          } catch (ytErr) {
-            if (ytErr?.message === 'AUDIO_TOO_HEAVY') throw ytErr;
-            logLine('WARN', `[AUDIO TikTok yt-dlp fallback] ${ytErr?.message || ytErr}`);
-            usedTikWm = true;
-          }
-        } else {
-          usedTikWm = true;
-        }
-        if (usedTikWm) {
-          const ttMedia = await downloadTikTokWithTikWm(source.url, jobDir);
-          steps.mark(`descarga TikTok (${ttMedia.via})`);
-          if (ttMedia.type === 'slideshow') {
-            if (!ttMedia.audioPath || !(await hasAudioStream(ttMedia.audioPath))) {
-              await replyText('Ese enlace de TikTok no tiene pista de audio.');
-              return;
-            }
-            mp3Path = await extractAudioToMp3(ttMedia.audioPath, mp3Path, {
-              startAt: ttMedia.audioStartAt,
-              endAt: ttMedia.audioEndAt,
-            });
-          } else {
-            if (!(await hasAudioStream(ttMedia.videoPath))) {
-              await replyText('Ese enlace de TikTok no tiene pista de audio.');
-              return;
-            }
-            mp3Path = await extractAudioToMp3(ttMedia.videoPath, mp3Path);
-          }
-          steps.mark('MP3');
-        }
-      } else {
-        mp3Path = await downloadSocialAudioWithYtDlp(source.url, jobDir);
-        steps.mark(`descarga ${source.platform} (yt-dlp)`);
-      }
     }
 
     const durationSec = await getMediaDuration(mp3Path).catch(() => 1);
@@ -7899,6 +8087,572 @@ async function handleAudioExtractJob(msg, content, commandName, text, ackPromise
       activeJobsByChat.set(jid, next);
     }
     await fs.rm(jobDir, { recursive: true, force: true }).catch(() => {});
+  }
+}
+
+async function applyAudioEffectToFile(inputPath, outputPath, effectSpec, { asPtt = false, startAt = null, endAt = null } = {}) {
+  const filter = effectSpec.key === 'robot' ? ROBOT_VOICE_FILTER : effectSpec.filter;
+  const channels = effectSpec.stereo ? '2' : '1';
+  const trimArgs = [];
+  if (startAt > 0) {
+    trimArgs.push('-ss', startAt.toFixed(3));
+    if (endAt > startAt) trimArgs.push('-t', (endAt - startAt).toFixed(3));
+  } else if (endAt > 0) {
+    trimArgs.push('-t', endAt.toFixed(3));
+  }
+
+  if (asPtt) {
+    await runFfmpegChannelLayoutSafe([
+      '-y',
+      '-i', inputPath,
+      ...trimArgs,
+      '-map', '0:a:0',
+      '-vn', '-sn', '-dn',
+      '-af', filter,
+      '-ac', channels,
+      '-ar', '48000',
+      '-c:a', 'libopus',
+      '-b:a', '64k',
+      '-f', 'ogg',
+      outputPath,
+    ], { lowPriority: true });
+    return outputPath;
+  }
+
+  for (const kbps of [192, 128, 96]) {
+    await runFfmpegChannelLayoutSafe([
+      '-y',
+      '-i', inputPath,
+      ...trimArgs,
+      '-map', '0:a:0',
+      '-vn', '-sn', '-dn',
+      '-af', filter,
+      '-ac', channels,
+      '-ar', '44100',
+      '-c:a', 'libmp3lame',
+      '-b:a', `${kbps}k`,
+      outputPath,
+    ], { lowPriority: true });
+    const stat = await fs.stat(outputPath);
+    if (stat.size <= MAX_EXTRACTED_AUDIO_BYTES) {
+      return outputPath;
+    }
+  }
+  throw new Error('AUDIO_TOO_HEAVY');
+}
+
+async function handleAudioEffectJob(msg, content, commandName, effectSpec, text, ackPromise = null, preResolved = undefined) {
+  const startedAt = Date.now();
+  await refreshExternalConfig();
+  const sock = await waitForActiveSock();
+  if (!sock) {
+    logLine('WARN', `[DESCARTADO] Sin conexión activa para ${commandName}`);
+    return;
+  }
+
+  const jid = msg.key.remoteJid;
+  const p = parseCommandPrefix(commandName)?.prefix || CONFIG.commandPrefixes[0] || '/';
+  const source = preResolved !== undefined ? preResolved : resolveAudioExtractSource(msg, content, text);
+
+  if (!ackPromise) {
+    await markMessageReadIfPrivate(sock, msg);
+  }
+
+  if (!source) {
+    await sendQueue.enqueue(() => sendHumanTextReply(
+      sock,
+      jid,
+      msg,
+      `Usa *${commandName}* respondiendo a una *nota de voz*, *audio*, *video*, *sticker con sonido* o *enlace*.\nEfectos disponibles: *${p}bass*, *${p}slowed*, *${p}nightcore*, *${p}grave*, *${p}ardilla*, *${p}robot*, *${p}eco*, *${p}8d*, *${p}rapido*, *${p}lento*.`
+    ));
+    return;
+  }
+
+  if (!ackPromise) {
+    await sock.sendPresenceUpdate('composing', jid).catch(() => {});
+  }
+  const delayPromise = sleep(randomBetween(
+    CONFIG.minReplyDelayMs,
+    CONFIG.minReplyDelayMs + CONFIG.extraRandomDelayMs
+  ));
+  activeJobsByChat.set(jid, (activeJobsByChat.get(jid) || 0) + 1);
+
+  const jobDir = path.join(CONFIG.tempRoot, crypto.randomUUID());
+  await fs.mkdir(jobDir, { recursive: true });
+  const steps = createStepTimer();
+
+  const replyText = async (msgText) => {
+    await waitAfterAck(ackPromise, delayPromise);
+    const replySock = activeSock || sock;
+    await sendQueue.enqueue(async () => {
+      const sent = await replySock.sendMessage(jid, { text: msgText }, { quoted: msg }).catch(() => null);
+      trackSentMessageId(sent?.key?.id);
+    });
+  };
+
+  try {
+    const acquired = await acquireLocalAudioFromSource({
+      sock,
+      msg,
+      source,
+      jobDir,
+      steps,
+      commandPrefix: p,
+      commandLabel: commandName.replace(/^[\/|#!]/, ''),
+    });
+    if (acquired.errorReply) {
+      await replyText(acquired.errorReply);
+      return;
+    }
+
+    if (acquired.stickerMeta) {
+      const filter = effectSpec.key === 'robot' ? ROBOT_VOICE_FILTER : effectSpec.filter;
+      const fxWav = path.join(jobDir, 'fx_sticker.wav');
+      await runFfmpegChannelLayoutSafe([
+        '-y', '-i', acquired.inputPath,
+        '-map', '0:a:0', '-vn', '-sn', '-dn',
+        '-af', filter,
+        '-ac', '1', '-ar', '48000',
+        '-c:a', 'pcm_s16le',
+        fxWav,
+      ], { lowPriority: true });
+      const opus = await convertAudioToAdaptiveOggOpus(fxWav, path.join(jobDir, 'clean.wav'), path.join(jobDir, 'fx_sticker.ogg'));
+      steps.mark(`efecto ${effectSpec.key}`);
+
+      const taggedWebp = await addStickerExif(
+        acquired.stickerMeta.rawSticker,
+        CONFIG.packName,
+        CONFIG.authorName,
+        computeSoundSha256(opus.buffer)
+      );
+
+      await waitAfterAck(ackPromise, delayPromise);
+      steps.mark('espera anti-ban');
+      const sendSock = (await waitForActiveSock()) || sock;
+      await sendQueue.enqueue(() => sendAudioSticker(sendSock, jid, msg, {
+        webpBuffer: taggedWebp,
+        audioBuffer: opus.buffer,
+        durationSeconds: opus.duration,
+        isAnimated: acquired.stickerMeta.isAnimated,
+        width: acquired.stickerMeta.width,
+        height: acquired.stickerMeta.height,
+      }));
+      steps.mark('envío');
+      logLine('INFO', `[OK] [${jobTag(msg)}] ${commandName} (sticker ${effectSpec.label}) -> ${jid} | ${opus.duration.toFixed(1)}s | ${formatJobTiming(msg, startedAt)} | ${steps}`);
+      return;
+    }
+
+    const asPtt = Boolean(acquired.ptt);
+    const outExt = asPtt ? 'ogg' : 'mp3';
+    const outPath = await applyAudioEffectToFile(
+      acquired.inputPath,
+      path.join(jobDir, `effect_out.${outExt}`),
+      effectSpec,
+      { asPtt, ...(acquired.trimOpts || {}) }
+    );
+    steps.mark(`efecto ${effectSpec.key}`);
+
+    const durationSec = await getMediaDuration(outPath).catch(() => 1);
+    const outBuffer = await fs.readFile(outPath);
+    if (!asPtt && outBuffer.length > MAX_EXTRACTED_AUDIO_BYTES) {
+      throw new Error('AUDIO_TOO_HEAVY');
+    }
+
+    await waitAfterAck(ackPromise, delayPromise);
+    steps.mark('espera anti-ban');
+    const sendSock = (await waitForActiveSock()) || sock;
+    if (isGroupJid(jid)) {
+      await warmGroupMetadata(sendSock, jid).catch(() => {});
+    }
+
+    const mimetype = asPtt ? 'audio/ogg; codecs=opus' : 'audio/mpeg';
+    const uploaded = await prepareWAMessageMedia(
+      { audio: outBuffer, mimetype, ptt: asPtt },
+      uploadOptions(sendSock)
+    );
+    steps.mark('subida');
+
+    const audioWaMsg = generateWAMessageFromContent(
+      jid,
+      {
+        audioMessage: {
+          ...uploaded.audioMessage,
+          mimetype,
+          ptt: asPtt,
+          seconds: Math.max(1, Math.round(durationSec || 1)),
+        },
+      },
+      { userJid: sendSock.user.id, ...(CONFIG.quoteReply ? { quoted: msg } : {}) }
+    );
+
+    await sendQueue.enqueue(async () => {
+      trackSentMessageId(audioWaMsg.key.id);
+      await sendSock.relayMessage(jid, audioWaMsg.message, { messageId: audioWaMsg.key.id });
+    });
+    steps.mark('envío');
+    logLine('INFO', `[OK] [${jobTag(msg)}] ${commandName} (${effectSpec.label}${asPtt ? ' · ptt' : ''}) -> ${jid} | ${durationSec.toFixed(1)}s · ${(outBuffer.length / 1024).toFixed(0)} KB | ${formatJobTiming(msg, startedAt)} | ${steps}`);
+  } catch (err) {
+    const m = String(err?.message || err || '');
+    let userMsg = 'No pude aplicar el efecto a ese audio. Verifica que el archivo o enlace sea válido y tenga sonido.';
+    if (m === 'AUDIO_TOO_HEAVY' || /max-filesize|File is larger/i.test(m)) {
+      userMsg = 'El audio resultante supera el límite de 25 MB.';
+    }
+    logLine('ERR', `[EFFECT ERROR] [${jobTag(msg)}] ${commandName}:`, err?.stack || m, `| ${steps}`);
+    await replyText(userMsg);
+  } finally {
+    const current = activeJobsByChat.get(jid) || 1;
+    const next = current - 1;
+    if (next <= 0) {
+      activeJobsByChat.delete(jid);
+      await (activeSock || sock).sendPresenceUpdate('paused', jid).catch(() => {});
+    } else {
+      activeJobsByChat.set(jid, next);
+    }
+    await fs.rm(jobDir, { recursive: true, force: true }).catch(() => {});
+  }
+}
+
+let shazamModulePromise = null;
+async function getShazamModule() {
+  if (!shazamModulePromise) {
+    shazamModulePromise = import('shazam-api')
+      .then((mod) => ({
+        Shazam: mod.Shazam || mod.default?.Shazam,
+        s16LEToSamplesArray: mod.s16LEToSamplesArray || mod.default?.s16LEToSamplesArray,
+      }))
+      .catch((err) => {
+        shazamModulePromise = null;
+        throw new Error(`shazam-api no disponible: ${err?.message || err}`);
+      });
+  }
+  return shazamModulePromise;
+}
+
+function formatShazamResult(rawResponse) {
+  const track = rawResponse?.track;
+  if (!track?.title) return null;
+  const sections = Array.isArray(track.sections) ? track.sections : [];
+  const songSec = sections.find((s) => s?.type === 'SONG') || {};
+  const metadata = Array.isArray(songSec.metadata) ? songSec.metadata : [];
+  const album = metadata.find((m) => m?.title === 'Album')?.text || null;
+  const year = metadata.find((m) => m?.title === 'Released')?.text || null;
+  const genre = track.genres?.primary || null;
+  const coverUrl = track.images?.coverarthq || track.images?.coverart || track.share?.image || null;
+  const shazamUrl = track.url || track.share?.href || null;
+  return {
+    title: String(track.title).trim(),
+    artist: String(track.subtitle || '').trim(),
+    album: album ? String(album).trim() : null,
+    year: year ? String(year).trim() : null,
+    genre: genre ? String(genre).trim() : null,
+    coverUrl,
+    shazamUrl,
+  };
+}
+
+async function recognizeAudioWithShazam(inputPath, jobDir) {
+  const { Shazam, s16LEToSamplesArray } = await getShazamModule();
+  if (!Shazam || !s16LEToSamplesArray) {
+    throw new Error('shazam-api incompleto');
+  }
+  const shazam = new Shazam();
+  const dur = await getMediaDuration(inputPath).catch(() => 0);
+
+  const offsets = [];
+  if (dur > 45) offsets.push(Math.floor(dur * 0.4), 5, 0);
+  else if (dur > 18) offsets.push(5, 0);
+  else offsets.push(0);
+
+  const uniqueOffsets = [...new Set(offsets)];
+  for (let i = 0; i < uniqueOffsets.length; i += 1) {
+    const offset = uniqueOffsets[i];
+    const pcmPath = path.join(jobDir, `shazam_${i}.pcm`);
+    try {
+      await runFfmpegChannelLayoutSafe([
+        '-y',
+        ...(offset > 0 ? ['-ss', String(offset)] : []),
+        '-i', inputPath,
+        '-t', '12',
+        '-map', '0:a:0',
+        '-vn', '-sn', '-dn',
+        '-ac', '1',
+        '-ar', '16000',
+        '-f', 's16le',
+        pcmPath,
+      ]);
+      const rawBuf = await fs.readFile(pcmPath);
+      if (rawBuf.length < 3200) continue;
+      // Copia alineada para que byteOffset sea 0 antes de DataView en shazam-api
+      const aligned = Buffer.from(rawBuf);
+      const samples = s16LEToSamplesArray(aligned);
+      const res = await withTimeout(shazam.fullRecognizeSong(samples), 20_000, 'shazam').catch(() => null);
+      const formatted = formatShazamResult(res);
+      if (formatted) return formatted;
+    } catch {}
+  }
+  return null;
+}
+
+async function handleShazamJob(msg, content, commandName, text, ackPromise = null, preResolved = undefined) {
+  const startedAt = Date.now();
+  await refreshExternalConfig();
+  const sock = await waitForActiveSock();
+  if (!sock) {
+    logLine('WARN', `[DESCARTADO] Sin conexión activa para ${commandName}`);
+    return;
+  }
+
+  const jid = msg.key.remoteJid;
+  const p = parseCommandPrefix(commandName)?.prefix || CONFIG.commandPrefixes[0] || '/';
+  const source = preResolved !== undefined ? preResolved : resolveAudioExtractSource(msg, content, text);
+
+  if (!ackPromise) {
+    await markMessageReadIfPrivate(sock, msg);
+  }
+
+  if (!source) {
+    await sendQueue.enqueue(() => sendHumanTextReply(
+      sock,
+      jid,
+      msg,
+      `Responde a un *audio*, *video*, *sticker con sonido* o *enlace* (TikTok, YouTube, IG…) con *${p}shazam* para identificar la canción.`
+    ));
+    return;
+  }
+
+  if (!ackPromise) {
+    await sock.sendPresenceUpdate('composing', jid).catch(() => {});
+  }
+  const delayPromise = sleep(randomBetween(
+    CONFIG.minReplyDelayMs,
+    CONFIG.minReplyDelayMs + CONFIG.extraRandomDelayMs
+  ));
+  activeJobsByChat.set(jid, (activeJobsByChat.get(jid) || 0) + 1);
+
+  const jobDir = path.join(CONFIG.tempRoot, crypto.randomUUID());
+  await fs.mkdir(jobDir, { recursive: true });
+  const steps = createStepTimer();
+
+  const replyText = async (msgText) => {
+    await waitAfterAck(ackPromise, delayPromise);
+    const replySock = activeSock || sock;
+    await sendQueue.enqueue(async () => {
+      const sent = await replySock.sendMessage(jid, { text: msgText }, { quoted: msg }).catch(() => null);
+      trackSentMessageId(sent?.key?.id);
+    });
+  };
+
+  try {
+    const acquired = await acquireLocalAudioFromSource({
+      sock,
+      msg,
+      source,
+      jobDir,
+      steps,
+      commandPrefix: p,
+      commandLabel: 'shazam',
+    });
+    if (acquired.errorReply) {
+      await replyText(acquired.errorReply);
+      return;
+    }
+
+    const found = await recognizeAudioWithShazam(acquired.inputPath, jobDir);
+    steps.mark(found ? 'shazam OK' : 'sin coincidencia');
+
+    if (!found) {
+      await replyText('No pude identificar la canción en ese audio (puede ser muy corto, tener ruido o voz encima).');
+      return;
+    }
+
+    const searchHint = [found.artist, found.title].filter(Boolean).join(' ');
+    const lines = [
+      '🎵 *Canción identificada*',
+      '',
+      `▸ *Título:* ${found.title}`,
+      ...(found.artist ? [`▸ *Artista:* ${found.artist}`] : []),
+      ...(found.album ? [`▸ *Álbum:* ${found.album}`] : []),
+      ...(found.year ? [`▸ *Año:* ${found.year}`] : []),
+      ...(found.genre ? [`▸ *Género:* ${found.genre}`] : []),
+      ...(found.shazamUrl ? [`▸ *Shazam:* ${found.shazamUrl}`] : []),
+      '',
+      `💡 Descárgala con *${p}play ${searchHint}* o en video con *${p}yt ${searchHint}*`,
+    ];
+    const caption = lines.join('\n');
+
+    let coverBuffer = null;
+    if (found.coverUrl) {
+      coverBuffer = await fetchBufferWithTimeout(found.coverUrl, 10_000).catch(() => null);
+    }
+
+    await waitAfterAck(ackPromise, delayPromise);
+    steps.mark('espera anti-ban');
+    const sendSock = (await waitForActiveSock()) || sock;
+    if (isGroupJid(jid)) {
+      await warmGroupMetadata(sendSock, jid).catch(() => {});
+    }
+
+    if (coverBuffer && coverBuffer.length > 0) {
+      const media = await prepareWAMessageMedia({ image: coverBuffer, caption }, uploadOptions(sendSock));
+      const waMsg = generateWAMessageFromContent(
+        jid,
+        { imageMessage: media.imageMessage },
+        { userJid: sendSock.user.id, ...(CONFIG.quoteReply ? { quoted: msg } : {}) }
+      );
+      await sendQueue.enqueue(async () => {
+        trackSentMessageId(waMsg.key.id);
+        await sendSock.relayMessage(jid, waMsg.message, { messageId: waMsg.key.id });
+      });
+    } else {
+      await sendQueue.enqueue(async () => {
+        const sent = await sendSock.sendMessage(jid, { text: caption }, { quoted: msg }).catch(() => null);
+        trackSentMessageId(sent?.key?.id);
+      });
+    }
+    steps.mark('envío');
+    logLine('INFO', `[OK] [${jobTag(msg)}] ${commandName} ("${found.title}" - "${found.artist}") -> ${jid} | ${formatJobTiming(msg, startedAt)} | ${steps}`);
+  } catch (err) {
+    logLine('ERR', `[SHAZAM ERROR] [${jobTag(msg)}]`, err?.stack || err?.message || err, `| ${steps}`);
+    await replyText('Ocurrió un error al intentar identificar la canción. Intenta de nuevo en unos segundos.');
+  } finally {
+    const current = activeJobsByChat.get(jid) || 1;
+    const next = current - 1;
+    if (next <= 0) {
+      activeJobsByChat.delete(jid);
+      await (activeSock || sock).sendPresenceUpdate('paused', jid).catch(() => {});
+    } else {
+      activeJobsByChat.set(jid, next);
+    }
+    await fs.rm(jobDir, { recursive: true, force: true }).catch(() => {});
+  }
+}
+
+async function handleViewOnceJob(msg, content, commandName, ackPromise = null, preResolved = undefined) {
+  const startedAt = Date.now();
+  await refreshExternalConfig();
+  const sock = await waitForActiveSock();
+  if (!sock) {
+    logLine('WARN', `[DESCARTADO] Sin conexión activa para ${commandName}`);
+    return;
+  }
+
+  const jid = msg.key.remoteJid;
+  const p = parseCommandPrefix(commandName)?.prefix || CONFIG.commandPrefixes[0] || '/';
+  const source = preResolved !== undefined ? preResolved : resolveViewOnceSource(msg, content);
+
+  if (!ackPromise) {
+    await markMessageReadIfPrivate(sock, msg);
+  }
+
+  if (!source) {
+    await sendQueue.enqueue(() => sendHumanTextReply(
+      sock,
+      jid,
+      msg,
+      `Responde a una foto, video o nota de voz de *ver una sola vez* con *${p}ver*.`
+    ));
+    return;
+  }
+
+  if (!ackPromise) {
+    await sock.sendPresenceUpdate('composing', jid).catch(() => {});
+  }
+  const delayPromise = sleep(randomBetween(
+    CONFIG.minReplyDelayMs,
+    CONFIG.minReplyDelayMs + CONFIG.extraRandomDelayMs
+  ));
+  activeJobsByChat.set(jid, (activeJobsByChat.get(jid) || 0) + 1);
+  const steps = createStepTimer();
+
+  try {
+    const rawBuf = await downloadBuffer(sock, source.key, { [source.keyField]: source.mediaObj });
+    steps.mark(`descarga (${(rawBuf.length / 1024).toFixed(0)} KB)`);
+
+    await waitAfterAck(ackPromise, delayPromise);
+    steps.mark('espera anti-ban');
+
+    const sendSock = (await waitForActiveSock()) || sock;
+    if (isGroupJid(jid)) {
+      await warmGroupMetadata(sendSock, jid).catch(() => {});
+    }
+
+    const origCaption = String(source.mediaObj.caption || '').trim();
+    const origMime = source.mediaObj.mimetype || undefined;
+
+    if (source.mediaType === 'image') {
+      const caption = origCaption ? `👁️ ${origCaption}` : '👁️ Imagen recuperada';
+      const media = await prepareWAMessageMedia({ image: rawBuf, caption }, uploadOptions(sendSock));
+      const waMsg = generateWAMessageFromContent(
+        jid,
+        { imageMessage: media.imageMessage },
+        { userJid: sendSock.user.id, ...(CONFIG.quoteReply ? { quoted: msg } : {}) }
+      );
+      await sendQueue.enqueue(async () => {
+        trackSentMessageId(waMsg.key.id);
+        await sendSock.relayMessage(jid, waMsg.message, { messageId: waMsg.key.id });
+      });
+    } else if (source.mediaType === 'video') {
+      const caption = origCaption ? `👁️ ${origCaption}` : '👁️ Video recuperado';
+      const seconds = Number(source.mediaObj.seconds) || undefined;
+      const media = await prepareWAMessageMedia(
+        { video: rawBuf, mimetype: origMime || 'video/mp4', ...(seconds ? { seconds } : {}), caption },
+        uploadOptions(sendSock)
+      );
+      const waMsg = generateWAMessageFromContent(
+        jid,
+        { videoMessage: media.videoMessage },
+        { userJid: sendSock.user.id, ...(CONFIG.quoteReply ? { quoted: msg } : {}) }
+      );
+      await sendQueue.enqueue(async () => {
+        trackSentMessageId(waMsg.key.id);
+        await sendSock.relayMessage(jid, waMsg.message, { messageId: waMsg.key.id });
+      });
+    } else {
+      const isPtt = Boolean(source.mediaObj.ptt);
+      const mimetype = origMime || 'audio/ogg; codecs=opus';
+      const seconds = Math.max(1, Number(source.mediaObj.seconds) || 1);
+      const media = await prepareWAMessageMedia({ audio: rawBuf, mimetype, ptt: isPtt }, uploadOptions(sendSock));
+      const waMsg = generateWAMessageFromContent(
+        jid,
+        {
+          audioMessage: {
+            ...media.audioMessage,
+            mimetype,
+            ptt: isPtt,
+            seconds,
+          },
+        },
+        { userJid: sendSock.user.id, ...(CONFIG.quoteReply ? { quoted: msg } : {}) }
+      );
+      await sendQueue.enqueue(async () => {
+        trackSentMessageId(waMsg.key.id);
+        await sendSock.relayMessage(jid, waMsg.message, { messageId: waMsg.key.id });
+      });
+    }
+
+    steps.mark('envío');
+    logLine('INFO', `[OK] [${jobTag(msg)}] ${commandName} (view-once ${source.mediaType}) -> ${jid} | ${(rawBuf.length / 1024).toFixed(0)} KB | ${formatJobTiming(msg, startedAt)} | ${steps}`);
+  } catch (err) {
+    logLine('ERR', `[VIEWONCE ERROR] [${jobTag(msg)}]`, err?.stack || err?.message || err, `| ${steps}`);
+    await waitAfterAck(ackPromise, delayPromise);
+    const replySock = activeSock || sock;
+    await sendQueue.enqueue(async () => {
+      const sent = await replySock.sendMessage(
+        jid,
+        { text: 'No pude recuperar ese archivo de una sola vista (puede haber caducado).' },
+        { quoted: msg }
+      ).catch(() => null);
+      trackSentMessageId(sent?.key?.id);
+    });
+  } finally {
+    const current = activeJobsByChat.get(jid) || 1;
+    const next = current - 1;
+    if (next <= 0) {
+      activeJobsByChat.delete(jid);
+      await (activeSock || sock).sendPresenceUpdate('paused', jid).catch(() => {});
+    } else {
+      activeJobsByChat.set(jid, next);
+    }
   }
 }
 
@@ -8608,7 +9362,7 @@ async function startBot() {
         clearPairingCodeFile();
         logLine(
           'INFO',
-          `[CONECTADO] Bot activo (${CONFIG.botNumber}) | Privado: ${CONFIG.privateOnlyOwnerAndSelf ? 'solo dueño+propio' : 'todos'} | Grupos: ${CONFIG.respondInGroupsOnlySelf ? `por permiso (|permiso-on) · ${dynamicAllowedGroups.size + CONFIG.allowedGroupJids.length} habilitado(s) · ACK ${CONFIG.groupAckMode} · cooldown ${Math.round(CONFIG.groupUserCooldownMs / 1000)}s` : 'desactivado'} | Tope/min: ${CONFIG.maxStickersPerMinutePerUser || '∞'} por usuario · ${CONFIG.maxStickersPerMinuteGlobal || '∞'} total | Prefijos: ${CONFIG.commandPrefixes.join(' ')} | Comandos: /s1..7, /largo[1..7], /medio[1..7], /nitido[1..7], /loop[1..7], /fijo[1..7], /tktk, /dl, /descargar, /play, /yt, /audio, /robar, /toimg, /r1..5, /brat, /bratvid, /brat-voz/-mujer/-es/-robot/-dora/-alex/-santa (experimental), /borde, /borderon, /borderoff, /autoson, /autodlon, -border, -border2, -tk0, /id, /menu (/help, .menu)`
+          `[CONECTADO] Bot activo (${CONFIG.botNumber}) | Privado: ${CONFIG.privateOnlyOwnerAndSelf ? 'solo dueño+propio' : 'todos'} | Grupos: ${CONFIG.respondInGroupsOnlySelf ? `por permiso (|permiso-on) · ${dynamicAllowedGroups.size + CONFIG.allowedGroupJids.length} habilitado(s) · ACK ${CONFIG.groupAckMode} · cooldown ${Math.round(CONFIG.groupUserCooldownMs / 1000)}s` : 'desactivado'} | Tope/min: ${CONFIG.maxStickersPerMinutePerUser || '∞'} por usuario · ${CONFIG.maxStickersPerMinuteGlobal || '∞'} total | Prefijos: ${CONFIG.commandPrefixes.join(' ')} | Comandos: /s1..7, /largo[1..7], /medio[1..7], /nitido[1..7], /loop[1..7], /fijo[1..7], /tktk, /dl, /descargar, /play, /yt, /audio, /shazam, /bass../lento, /ver, /robar, /toimg, /r1..5, /brat, /bratvid, /brat-voz/-mujer/-es/-robot/-dora/-alex/-santa (experimental), /borde, /borderon, /borderoff, /autoson, /autodlon, -border, -border2, -tk0, /id, /menu (/help, .menu)`
         );
       }
 
@@ -8636,6 +9390,7 @@ async function startBot() {
 
       for (const m of messages) {
         if (!m?.message) continue;
+        cacheViewOnceMessageIfApplicable(m);
         cacheMediaMessageIfApplicable(m, unwrapMessageContent(m.message));
       }
 
@@ -9194,6 +9949,51 @@ async function startBot() {
             `[COLA] [${jobTag(msg)}] ${displayFirstToken} (${audioSource ? (audioSource.platform || audioSource.mediaType) : 'sin fuente'}) de ${jid}${msg.key.fromMe ? ' (propio)' : ''} (posición: ${queuePosA})`
           );
           targetQueue.enqueue(() => handleAudioExtractJob(msg, content, displayFirstToken, text, ackPromise, audioSource));
+          continue;
+        }
+
+        const audioEffectSpec = AUDIO_EFFECT_COMMANDS[firstToken];
+        if (audioEffectSpec) {
+          const effectSource = resolveAudioExtractSource(msg, content, text);
+          const targetQueue = effectSource?.kind === 'url' ? downloadQueue : processingQueue;
+          const queuePosE = targetQueue.activeCount + targetQueue.pendingCount + 1;
+          const ackPromise = effectSource
+            ? scheduleAckReply(msg, buildAckText(displayFirstToken, audioEffectSpec, 'effect', null, queuePosE))
+            : null;
+          logLine(
+            'INFO',
+            `[COLA] [${jobTag(msg)}] ${displayFirstToken} (${audioEffectSpec.label} · ${effectSource ? (effectSource.platform || effectSource.mediaType) : 'sin fuente'}) de ${jid}${msg.key.fromMe ? ' (propio)' : ''} (posición: ${queuePosE})`
+          );
+          targetQueue.enqueue(() => handleAudioEffectJob(msg, content, displayFirstToken, audioEffectSpec, text, ackPromise, effectSource));
+          continue;
+        }
+
+        if (SHAZAM_COMMANDS.has(firstToken)) {
+          const shazamSource = resolveAudioExtractSource(msg, content, text);
+          const targetQueue = shazamSource?.kind === 'url' ? downloadQueue : processingQueue;
+          const queuePosZ = targetQueue.activeCount + targetQueue.pendingCount + 1;
+          const ackPromise = shazamSource
+            ? scheduleAckReply(msg, buildAckText(displayFirstToken, null, 'shazam', null, queuePosZ))
+            : null;
+          logLine(
+            'INFO',
+            `[COLA] [${jobTag(msg)}] ${displayFirstToken} (${shazamSource ? (shazamSource.platform || shazamSource.mediaType) : 'sin fuente'}) de ${jid}${msg.key.fromMe ? ' (propio)' : ''} (posición: ${queuePosZ})`
+          );
+          targetQueue.enqueue(() => handleShazamJob(msg, content, displayFirstToken, text, ackPromise, shazamSource));
+          continue;
+        }
+
+        if (VIEW_ONCE_COMMANDS.has(firstToken)) {
+          const voSource = resolveViewOnceSource(msg, content);
+          const queuePosV = processingQueue.activeCount + processingQueue.pendingCount + 1;
+          const ackPromise = voSource
+            ? scheduleAckReply(msg, buildAckText(displayFirstToken, null, 'viewonce', null, queuePosV))
+            : null;
+          logLine(
+            'INFO',
+            `[COLA] [${jobTag(msg)}] ${displayFirstToken} (${voSource ? voSource.mediaType : 'sin view-once'}) de ${jid}${msg.key.fromMe ? ' (propio)' : ''} (posición: ${queuePosV})`
+          );
+          processingQueue.enqueue(() => handleViewOnceJob(msg, content, displayFirstToken, ackPromise, voSource));
           continue;
         }
 
