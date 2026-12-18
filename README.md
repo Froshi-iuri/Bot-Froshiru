@@ -159,7 +159,7 @@ Ejemplos: `/s` o `/s1` recorta el centro; `/s2` usa el video o foto completo; `/
 
 | Comando | Para qué | Ejemplo |
 |---|---|---|
-| `/s`, `/s1` … `/s7` | Automático: foto/sticker quieto, video/GIF sin audio o video/imagen con audio | `/s`, `/s2` |
+| `/s`, `/s1` … `/s7` | Automático: foto/sticker quieto, video/GIF sin audio, video/imagen con audio o **enlaces** (TikTok incl. carruseles, YouTube, IG, X, FB, Reddit, Pinterest) | `/s`, `/s2`, `/s1 https://...` |
 | `/largo`, `/largo1` … `/largo7` | Videos largos, fluido (menos resolución, más fps) | `/largo2` |
 | `/medio`, `/medio1` … `/medio7` | Videos largos, punto medio entre fluidez y nitidez | `/medio` |
 | `/nitido`, `/nitido1` … `/nitido7` | Videos largos, prioriza la nitidez (también vale `/nítido`) | `/nitido7` |
@@ -236,8 +236,9 @@ Igual que `/brat`, puedes responder a un mensaje con solo el comando para usar s
 | `/dl enlace` (o `/descargar`) | Descarga el video (hasta 1080p y 95 MB) de TikTok, X/Twitter, YouTube, Instagram, Facebook, Reddit o Pinterest | `/dl https://x.com/...` |
 | `/play canción` (o `/musica`) | Busca la canción oficial más precisa y la envía como audio MP3 | `/play bad bunny dtmf` |
 | `/yt video` (o `/youtube`) | Busca el video más preciso en YouTube y lo envía con audio (hasta 1080p y 95 MB) | `/yt bad bunny dtmf video oficial` |
+| `/audio` (o `/mp3`, `/tomp3`, `/extraeraudio`) | Extrae el audio en MP3 de un video, sticker con sonido o enlace compatible (incl. carruseles de TikTok) | `/audio https://vm.tiktok.com/...` |
 
-En todos estos casos puedes **responder** a un mensaje que tenga el enlace o el texto escribiendo solo el comando (`/tktk`, `/dl`, `/play` o `/yt`).
+En todos estos casos puedes **responder** a un mensaje que tenga el medio, sticker, enlace o texto escribiendo solo el comando (`/tktk`, `/dl`, `/play`, `/yt`, `/audio` o `/s1`–`/s7`).
 
 ### Recorte y bordes
 

@@ -588,6 +588,9 @@ const PLAY_COMMANDS = new Set(['/play', '/musica', '/música']);
 // /yt / /youtube: busca video preciso en YouTube y lo envía con audio
 const YT_COMMANDS = new Set(['/yt', '/youtube', '/ytvid']);
 
+// /audio / /mp3: extrae audio MP3 de videos, stickers con sonido o enlaces
+const AUDIO_EXTRACT_COMMANDS = new Set(['/audio', '/mp3', '/tomp3', '/extraeraudio']);
+
 // /toimg / /tovid: convierte sticker estático a imagen PNG o animado a video MP4
 const TOIMG_COMMANDS = new Set(['/toimg', '/tovid', '/aimg', '/avid']);
 
@@ -629,11 +632,11 @@ const AUTO_MODE_TOGGLE_COMMANDS = {
 const MENU_SECTIONS = [
   {
     key: 'sonido',
-    aliases: ['sonido', 'stickers', 'sticker', 'audio', 'video', 'videos'],
+    aliases: ['sonido', 'stickers', 'sticker', 'video', 'videos'],
     lines: (p) => [
-      '✨ *Stickers automáticos (foto, sticker, GIF o video, con o sin sonido)*',
-      'Envía una imagen o video con el comando en la descripción, o *responde* a una foto, sticker, GIF o video.',
-      `▸ *${p}s* (o *${p}s1* a *${p}s7*) — sticker automático: respeta si es quieto, animado o con sonido`,
+      '✨ *Stickers automáticos (foto, sticker, GIF, video o enlace)*',
+      'Envía una imagen/video con el comando, *responde* a una foto, sticker, GIF o video, o *pega un enlace* (TikTok incl. carruseles, YouTube, IG, X, FB, Reddit, Pinterest).',
+      `▸ *${p}s* (o *${p}s1* a *${p}s7*) — sticker automático de foto, video, sticker o enlace`,
       `▸ *${p}largo* (*${p}largo1*–*7*) — para videos largos`,
       `▸ *${p}nitido* (*${p}nitido1*–*7*) — video largo, pero más nítido`,
       `▸ *${p}medio* (*${p}medio1*–*7*) — punto medio entre los dos`,
@@ -663,13 +666,14 @@ const MENU_SECTIONS = [
   },
   {
     key: 'enlaces',
-    aliases: ['enlaces', 'enlace', 'links', 'link', 'descargas', 'descargar', 'dl', 'tiktok', 'play', 'musica', 'yt', 'youtube', 'ytvid'],
+    aliases: ['enlaces', 'enlace', 'links', 'link', 'descargas', 'descargar', 'dl', 'tiktok', 'play', 'musica', 'yt', 'youtube', 'ytvid', 'audio', 'mp3', 'tomp3'],
     lines: (p) => [
       '📥 *Desde un enlace o búsqueda*',
       `▸ *${p}tktk enlace* (*${p}tktk1*–*7*, estilos *largo*/*medio*/*nitido*/*fijo*/*loop*) — TikTok en sticker con sonido`,
       `▸ *${p}dl enlace* (o *${p}descargar*) — descarga el video (TikTok, YouTube, IG, X, FB, Reddit, Pinterest)`,
       `▸ *${p}play canción* (o *${p}musica*) — busca y descarga música en audio MP3`,
       `▸ *${p}yt video* (o *${p}youtube*, *${p}ytvid*) — busca y descarga video de YouTube con audio`,
+      `▸ *${p}audio* (o *${p}mp3*, *${p}tomp3*) — extrae el audio en MP3 de videos, stickers con sonido o enlaces`,
     ],
   },
   {
@@ -2117,6 +2121,21 @@ async function hasAudioStream(filePath) {
   }
 }
 
+async function hasVideoStream(filePath) {
+  try {
+    const { stdout } = await ffprobeAsync([
+      '-v', 'error',
+      '-select_streams', 'v:0',
+      '-show_entries', 'stream=codec_type',
+      '-of', 'default=noprint_wrappers=1:nokey=1',
+      filePath,
+    ]);
+    return stdout.trim().includes('video');
+  } catch {
+    return false;
+  }
+}
+
 async function getMediaDuration(filePath) {
   try {
     const { stdout } = await ffprobeAsync([
@@ -2270,6 +2289,116 @@ async function downloadTikTokWithYtDlp(url, jobDir) {
   return { type: 'video', videoPath: path.join(jobDir, videoFile), via: 'yt-dlp' };
 }
 
+function extractTikTokCarouselAudioTrim(data) {
+  if (!data || typeof data !== 'object') return { startAt: null, endAt: null };
+  const musicInfo = data.music_info && typeof data.music_info === 'object' ? data.music_info : {};
+
+  let startAt = null;
+  let endAt = null;
+
+  const beginMs = Number(
+    data.music_begin_time_in_ms ?? musicInfo.music_begin_time_in_ms ?? musicInfo.begin_time_ms
+  );
+  const endMs = Number(
+    data.music_end_time_in_ms ?? musicInfo.music_end_time_in_ms ?? musicInfo.end_time_ms
+  );
+  if (Number.isFinite(beginMs) && beginMs >= 0 && Number.isFinite(endMs) && endMs > beginMs + 500) {
+    startAt = beginMs / 1000;
+    endAt = endMs / 1000;
+  } else {
+    const beginSec = Number(musicInfo.start_time ?? data.music_begin_time);
+    const endSec = Number(musicInfo.end_time ?? data.music_end_time);
+    if (Number.isFinite(beginSec) && beginSec >= 0 && Number.isFinite(endSec) && endSec > beginSec + 0.5) {
+      startAt = beginSec;
+      endAt = endSec;
+    } else {
+      if (Number.isFinite(beginMs) && beginMs > 0) startAt = beginMs / 1000;
+      else if (Number.isFinite(beginSec) && beginSec > 0) startAt = beginSec;
+
+      const postDur = Number(data.duration) || 0;
+      if (postDur > 0) {
+        endAt = (startAt || 0) + postDur;
+      }
+    }
+  }
+
+  return {
+    startAt: startAt !== null && startAt > 0 ? startAt : null,
+    endAt: endAt !== null && endAt > 0 ? endAt : null,
+  };
+}
+
+function findTikTokItemStruct(root, depth = 0) {
+  if (!root || typeof root !== 'object' || depth > 8) return null;
+  if (root.itemStruct && typeof root.itemStruct === 'object') return root.itemStruct;
+  if (root.imagePost && (root.music || root.music_info)) return root;
+  if (Array.isArray(root)) {
+    for (const item of root) {
+      const found = findTikTokItemStruct(item, depth + 1);
+      if (found) return found;
+    }
+    return null;
+  }
+  for (const val of Object.values(root)) {
+    if (val && typeof val === 'object') {
+      const found = findTikTokItemStruct(val, depth + 1);
+      if (found) return found;
+    }
+  }
+  return null;
+}
+
+async function fetchTikTokPageCarouselTrim(url) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 6_000);
+  try {
+    const res = await fetch(url, {
+      signal: controller.signal,
+      redirect: 'follow',
+      headers: {
+        'User-Agent': 'Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36',
+        Accept: 'text/html,application/xhtml+xml',
+      },
+    });
+    if (!res.ok) return { startAt: null, endAt: null };
+    const html = await res.text();
+    const rehydMatch = html.match(/<script[^>]*id="__UNIVERSAL_DATA_FOR_REHYDRATION__"[^>]*>([\s\S]*?)<\/script>/i)
+      || html.match(/<script[^>]*id="SIGI_STATE"[^>]*>([\s\S]*?)<\/script>/i);
+    if (rehydMatch?.[1]) {
+      try {
+        const parsed = JSON.parse(rehydMatch[1]);
+        const item = findTikTokItemStruct(parsed);
+        if (item) {
+          const beginMs = Number(item.music_begin_time_in_ms ?? item.music?.music_begin_time_in_ms ?? item.music?.start_time * 1000);
+          const endMs = Number(item.music_end_time_in_ms ?? item.music?.music_end_time_in_ms ?? item.music?.end_time * 1000);
+          const dur = Number(item.video?.duration ?? item.duration) || 0;
+          if (Number.isFinite(beginMs) && beginMs >= 0 && Number.isFinite(endMs) && endMs > beginMs + 500) {
+            return { startAt: beginMs > 0 ? beginMs / 1000 : null, endAt: endMs / 1000 };
+          }
+          if (dur > 0) {
+            const startAt = Number.isFinite(beginMs) && beginMs > 0 ? beginMs / 1000 : null;
+            return { startAt, endAt: (startAt || 0) + dur };
+          }
+        }
+      } catch {}
+    }
+
+    const msMatch = html.match(/"music_begin_time_in_ms"\s*:\s*(\d+)[\s\S]{0,400}?"music_end_time_in_ms"\s*:\s*(\d+)/)
+      || html.match(/"music_end_time_in_ms"\s*:\s*(\d+)[\s\S]{0,400}?"music_begin_time_in_ms"\s*:\s*(\d+)/);
+    if (msMatch) {
+      const hasBeginFirst = /"music_begin_time_in_ms"/.test(msMatch[0].slice(0, 30));
+      const b = Number(hasBeginFirst ? msMatch[1] : msMatch[2]);
+      const e = Number(hasBeginFirst ? msMatch[2] : msMatch[1]);
+      if (Number.isFinite(b) && b >= 0 && Number.isFinite(e) && e > b + 500) {
+        return { startAt: b > 0 ? b / 1000 : null, endAt: e / 1000 };
+      }
+    }
+  } catch {} finally {
+    clearTimeout(timer);
+  }
+  return { startAt: null, endAt: null };
+}
+
 async function downloadTikTokWithTikWm(url, jobDir, { preferHd = false, rejectSlideshow = false } = {}) {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), 30_000);
@@ -2297,23 +2426,72 @@ async function downloadTikTokWithTikWm(url, jobDir, { preferHd = false, rejectSl
   }
 
   const data = json.data;
-  if (Array.isArray(data.images) && data.images.length > 0 && data.music) {
+  if (Array.isArray(data.images) && data.images.length > 0) {
     if (rejectSlideshow) {
       throw new Error('SLIDESHOW_NO_VIDEO');
     }
     const imgUrl = resolveTikWmUrl(data.images[0]);
-    const musicUrl = resolveTikWmUrl(data.music);
-    const [imgBuf, audioBuf] = await Promise.all([
-      fetchBufferWithTimeout(imgUrl),
-      fetchBufferWithTimeout(musicUrl),
-    ]);
+    const imgBuf = await fetchBufferWithTimeout(imgUrl);
+    if (!imgBuf.length) throw new Error('No se pudo descargar la primera imagen del carrusel');
     const imagePath = path.join(jobDir, 'tiktok_slide.img');
-    const audioPath = path.join(jobDir, 'tiktok_slide.audio');
-    await Promise.all([
-      fs.writeFile(imagePath, imgBuf),
-      fs.writeFile(audioPath, audioBuf),
-    ]);
-    return { type: 'slideshow', imagePath, audioPath, via: 'tikwm' };
+    await fs.writeFile(imagePath, imgBuf);
+
+    // En Photo Mode, data.play suele traer la pista propia del post (a veces ya recortada) antes que music / music_info.play
+    const rawCandidates = [
+      { key: 'play', url: resolveTikWmUrl(data.play) },
+      { key: 'music', url: resolveTikWmUrl(data.music) },
+      { key: 'music_info.play', url: resolveTikWmUrl(data.music_info?.play) },
+    ];
+    const seenUrls = new Set();
+    const audioCandidates = rawCandidates.filter((c) => {
+      if (!c.url || seenUrls.has(c.url)) return false;
+      seenUrls.add(c.url);
+      return true;
+    });
+
+    let audioPath = null;
+    let audioSource = null;
+    for (let i = 0; i < audioCandidates.length; i += 1) {
+      const cand = audioCandidates[i];
+      try {
+        const buf = await fetchBufferWithTimeout(cand.url);
+        if (!buf.length) continue;
+        const candidatePath = path.join(jobDir, `tiktok_slide_${i}.audio`);
+        await fs.writeFile(candidatePath, buf);
+        if (await hasAudioStream(candidatePath)) {
+          audioPath = candidatePath;
+          audioSource = cand.key;
+          break;
+        }
+        await fs.rm(candidatePath, { force: true }).catch(() => {});
+      } catch {}
+    }
+
+    let audioStartAt = null;
+    let audioEndAt = null;
+    if (audioPath) {
+      let trim = extractTikTokCarouselAudioTrim(data);
+      if (!trim.endAt) {
+        trim = await fetchTikTokPageCarouselTrim(url);
+      }
+      const actualDur = await getMediaDuration(audioPath);
+      const sAt = trim.startAt && trim.startAt > 0 && trim.startAt < actualDur - 0.5 ? trim.startAt : null;
+      const eAt = trim.endAt && trim.endAt > (sAt || 0) + 0.5 && trim.endAt < actualDur - 0.35 ? trim.endAt : null;
+      if (sAt !== null || eAt !== null) {
+        audioStartAt = sAt;
+        audioEndAt = eAt;
+      }
+    }
+
+    return {
+      type: 'slideshow',
+      imagePath,
+      audioPath,
+      audioStartAt,
+      audioEndAt,
+      audioSource,
+      via: 'tikwm',
+    };
   }
 
   const videoUrl = resolveTikWmUrl(preferHd ? (data.hdplay || data.play || data.wmplay) : (data.play || data.hdplay || data.wmplay));
@@ -2329,8 +2507,17 @@ async function downloadTikTokWithTikWm(url, jobDir, { preferHd = false, rejectSl
 }
 
 async function downloadTikTokMedia(url, jobDir) {
+  if (/\/photo\/\d+/i.test(url)) {
+    return await downloadTikTokWithTikWm(url, jobDir);
+  }
   try {
-    return await downloadTikTokWithYtDlp(url, jobDir);
+    const res = await downloadTikTokWithYtDlp(url, jobDir);
+    if (res?.videoPath && !(await hasVideoStream(res.videoPath))) {
+      await fs.rm(res.videoPath, { force: true }).catch(() => {});
+      logLine('INFO', '[TIKTOK] yt-dlp descargó solo audio (posible carrusel de fotos); usando TikWM para primera imagen + audio.');
+      return await downloadTikTokWithTikWm(url, jobDir);
+    }
+    return res;
   } catch (ytErr) {
     if (ytErr?.code !== 'ENOENT') {
       logLine('WARN', `[TIKTOK yt-dlp fallback] ${ytErr?.message || ytErr}`);
@@ -3256,14 +3443,24 @@ function buildVisualFilter(commandSpec, size, fps = null, options = {}) {
   return filters.join(',');
 }
 
-// endAt: corta el audio en ese segundo (mismo punto que el video, ej. sin la pantalla final de TikTok)
-async function convertAudioToAdaptiveOggOpus(inputPath, wavPath, outputPath, maxBytes = CONFIG.maxAudioBytes, { endAt = null } = {}) {
+// startAt / endAt: recorta el tramo del audio (ej. sin pantalla final de TikTok o tramo de carrusel)
+async function convertAudioToAdaptiveOggOpus(inputPath, wavPath, outputPath, maxBytes = CONFIG.maxAudioBytes, { startAt = null, endAt = null } = {}) {
   // Decodificar primero a WAV PCM elimina el start_time negativo de los MP4;
   // si se omite este paso, WhatsApp en Android rechaza la reproducción del audio del sticker.
+  const trimArgs = [];
+  if (startAt > 0) {
+    trimArgs.push('-ss', startAt.toFixed(3));
+    if (endAt > startAt) {
+      trimArgs.push('-t', (endAt - startAt).toFixed(3));
+    }
+  } else if (endAt > 0) {
+    trimArgs.push('-t', endAt.toFixed(3));
+  }
+
   const wavArgs = [
     '-y',
     '-i', inputPath,
-    ...(endAt > 0 ? ['-t', endAt.toFixed(3)] : []),
+    ...trimArgs,
     '-map', '0:a:0',
     '-vn',
     '-sn',
@@ -3956,6 +4153,13 @@ function buildAckText(commandName, commandSpec, kind, sources, queuePos) {
     return `Recibido (${commandName}). Buscando y descargando video...`;
   }
 
+  if (kind === 'audio') {
+    if (queuePos > 1) {
+      return `Recibido (${commandName}). En cola (#${queuePos}), extrayendo audio...`;
+    }
+    return `Recibido (${commandName}). Extrayendo audio...`;
+  }
+
   if (kind === 'toimg') {
     if (queuePos > 1) {
       return `Recibido (${commandName}). En cola (#${queuePos}), convirtiendo sticker...`;
@@ -4070,7 +4274,7 @@ function scheduleReaction(msg, emoji) {
 function isKnownCommand(cmd) {
   if (!cmd) return false;
   if (['/id', '/gid', ...HELP_COMMANDS, '/brat', '/dl', '/descargar', '/borderon', '/borderoff'].includes(cmd)) return true;
-  if (STEAL_COMMANDS.has(cmd) || PLAY_COMMANDS.has(cmd) || YT_COMMANDS.has(cmd) || TOIMG_COMMANDS.has(cmd)) return true;
+  if (STEAL_COMMANDS.has(cmd) || PLAY_COMMANDS.has(cmd) || YT_COMMANDS.has(cmd) || AUDIO_EXTRACT_COMMANDS.has(cmd) || TOIMG_COMMANDS.has(cmd)) return true;
   if (AUTO_MODE_TOGGLE_COMMANDS[cmd]) return true;
   if (BRAT_VOICE_COMMANDS[cmd] || BRAT_ANIM_COMMANDS.has(cmd)) return true;
   if (/^\/tktk[1-7]?$/.test(cmd) || /^\/loop[1-7]?$/.test(cmd)) return true;
@@ -5330,49 +5534,57 @@ async function handleSocialUrlStickerJob(msg, parsed, ackPromise = null) {
     let webpResult;
     let audioResult = null;
     let isAnimated = false;
+    let spec = parsed.commandSpec;
 
     if (media.type === 'image') {
       isAnimated = false;
-      webpResult = await convertImageToWebp(media.imagePath, webpPath, parsed.commandSpec);
+      spec = await applyBlackBarTrim(spec, media.imagePath, msg, { isImage: true });
+      webpResult = await convertImageToWebp(media.imagePath, webpPath, spec);
     } else if (media.type === 'slideshow') {
       const hasAudio = Boolean(media.audioPath) && await hasAudioStream(media.audioPath);
       isAnimated = false;
+      spec = await applyBlackBarTrim(spec, media.imagePath, msg, { isImage: true });
       if (hasAudio) {
+        const trimOpts = {
+          ...(media.audioStartAt > 0 ? { startAt: media.audioStartAt } : {}),
+          ...(media.audioEndAt > 0 ? { endAt: media.audioEndAt } : {}),
+        };
         const [webpResult_, audioResult_] = await Promise.all([
-          convertImageToWebp(media.imagePath, webpPath, parsed.commandSpec),
-          convertAudioToAdaptiveOggOpus(media.audioPath, wavPath, audioPath),
+          convertImageToWebp(media.imagePath, webpPath, spec),
+          convertAudioToAdaptiveOggOpus(media.audioPath, wavPath, audioPath, CONFIG.maxAudioBytes, trimOpts),
         ]);
         webpResult = webpResult_;
         audioResult = audioResult_;
       } else {
-        webpResult = await convertImageToWebp(media.imagePath, webpPath, parsed.commandSpec);
+        webpResult = await convertImageToWebp(media.imagePath, webpPath, spec);
       }
     } else {
       const hasAudio = await hasAudioStream(media.videoPath);
+      spec = await applyBlackBarTrim(spec, media.videoPath, msg, { isImage: false });
 
-      if (parsed.commandSpec.strategy === 'static') {
+      if (spec.strategy === 'static') {
         isAnimated = false;
         if (hasAudio) {
           const [webpResult_, audioResult_] = await Promise.all([
-            extractVideoStaticFrameToWebp(media.videoPath, webpPath, parsed.commandSpec),
+            extractVideoStaticFrameToWebp(media.videoPath, webpPath, spec),
             convertAudioToAdaptiveOggOpus(media.videoPath, wavPath, audioPath),
           ]);
           webpResult = webpResult_;
           audioResult = audioResult_;
         } else {
-          webpResult = await extractVideoStaticFrameToWebp(media.videoPath, webpPath, parsed.commandSpec);
+          webpResult = await extractVideoStaticFrameToWebp(media.videoPath, webpPath, spec);
         }
       } else {
         isAnimated = true;
         if (hasAudio) {
           const [webpResult_, audioResult_] = await Promise.all([
-            convertVideoToAnimatedWebp(media.videoPath, webpPath, parsed.commandSpec),
+            convertVideoToAnimatedWebp(media.videoPath, webpPath, spec),
             convertAudioToAdaptiveOggOpus(media.videoPath, wavPath, audioPath),
           ]);
           webpResult = webpResult_;
           audioResult = audioResult_;
         } else {
-          webpResult = await convertVideoToAnimatedWebp(media.videoPath, webpPath, parsed.commandSpec);
+          webpResult = await convertVideoToAnimatedWebp(media.videoPath, webpPath, spec);
         }
       }
     }
@@ -5436,16 +5648,19 @@ async function handleSocialUrlStickerJob(msg, parsed, ackPromise = null) {
       }));
     }
     steps.mark('envío');
+    const trimLog = media.type === 'slideshow' && (media.audioStartAt > 0 || media.audioEndAt > 0)
+      ? ` · recorte ${(media.audioStartAt || 0).toFixed(1)}s–${media.audioEndAt ? `${media.audioEndAt.toFixed(1)}s` : 'fin'}`
+      : '';
 
     if (audioResult) {
       logLine(
         'INFO',
-        `[OK] [${jobTag(msg)}] ${parsed.commandName} (${platform} · ${parsed.commandSpec.label} · ${media.via}) -> ${jid} | audio ${audioResult.duration.toFixed(1)}s | WebP ${(taggedWebp.length / 1024).toFixed(0)} KB (${formatVisualLogInfo(webpResult)}) | Audio ${(audioResult.buffer.length / 1024).toFixed(0)} KB (${audioResult.bitrateKbps}k) | ${formatJobTiming(msg, startedAt)} | ${steps}`
+        `[OK] [${jobTag(msg)}] ${parsed.commandName} (${platform} · ${spec.label} · ${media.via}${trimLog}) -> ${jid} | audio ${audioResult.duration.toFixed(1)}s | WebP ${(taggedWebp.length / 1024).toFixed(0)} KB (${formatVisualLogInfo(webpResult)}) | Audio ${(audioResult.buffer.length / 1024).toFixed(0)} KB (${audioResult.bitrateKbps}k) | ${formatJobTiming(msg, startedAt)} | ${steps}`
       );
     } else {
       logLine(
         'INFO',
-        `[OK] [${jobTag(msg)}] ${parsed.commandName} (${platform} · ${parsed.commandSpec.label} · ${media.via}) -> ${jid} | sin audio (${isAnimated ? 'animado' : 'estático'}) | WebP ${(taggedWebp.length / 1024).toFixed(0)} KB (${formatVisualLogInfo(webpResult)}) | ${formatJobTiming(msg, startedAt)} | ${steps}`
+        `[OK] [${jobTag(msg)}] ${parsed.commandName} (${platform} · ${spec.label} · ${media.via}) -> ${jid} | sin audio (${isAnimated ? 'animado' : 'estático'}) | WebP ${(taggedWebp.length / 1024).toFixed(0)} KB (${formatVisualLogInfo(webpResult)}) | ${formatJobTiming(msg, startedAt)} | ${steps}`
       );
     }
   } catch (err) {
@@ -7352,6 +7567,434 @@ async function handleYtVideoJob(msg, content, commandName, rawQuery, ackPromise 
   }
 }
 
+function resolveAudioExtractSource(msg, content, text) {
+  const quoted = getQuotedContext(content);
+  const qKey = buildQuotedKey(msg, quoted);
+  const quotedMsg = quoted?.quotedMessage || null;
+
+  // 1) Medio directo en el mismo mensaje
+  if (content?.videoMessage) {
+    return { kind: 'media', mediaType: 'video', key: msg.key, message: { videoMessage: content.videoMessage } };
+  }
+  if (isVideoDocument(content?.documentMessage)) {
+    return { kind: 'media', mediaType: 'video', key: msg.key, message: { documentMessage: content.documentMessage } };
+  }
+  if (content?.audioMessage) {
+    return { kind: 'media', mediaType: 'audio', key: msg.key, message: { audioMessage: content.audioMessage } };
+  }
+  if (isAudioDocument(content?.documentMessage)) {
+    return { kind: 'media', mediaType: 'audio', key: msg.key, message: { documentMessage: content.documentMessage } };
+  }
+
+  // 2) Sticker citado
+  const quotedSticker = getStickerFromMessage(quotedMsg);
+  if (quotedSticker) {
+    return { kind: 'sticker', mediaType: 'sticker', qKey, quotedMsg, sticker: quotedSticker };
+  }
+
+  // 3) Video / audio citado
+  if (quotedMsg?.videoMessage) {
+    return { kind: 'media', mediaType: 'video', key: qKey, message: { videoMessage: quotedMsg.videoMessage } };
+  }
+  if (isVideoDocument(quotedMsg?.documentMessage)) {
+    return { kind: 'media', mediaType: 'video', key: qKey, message: { documentMessage: quotedMsg.documentMessage } };
+  }
+  if (quotedMsg?.audioMessage) {
+    return { kind: 'media', mediaType: 'audio', key: qKey, message: { audioMessage: quotedMsg.audioMessage } };
+  }
+  if (isAudioDocument(quotedMsg?.documentMessage)) {
+    return { kind: 'media', mediaType: 'audio', key: qKey, message: { documentMessage: quotedMsg.documentMessage } };
+  }
+
+  // 4) Enlace soportado en el mensaje o en el mensaje citado
+  const directUrl = extractSupportedVideoUrl(text);
+  if (directUrl) {
+    return { kind: 'url', mediaType: 'url', url: directUrl.url, platform: directUrl.platform };
+  }
+  const quotedText = extractCommandText(quotedMsg);
+  const quotedCaption = quotedMsg?.documentMessage?.caption;
+  const quotedUrl = extractSupportedVideoUrl(quotedText) || extractSupportedVideoUrl(quotedCaption);
+  if (quotedUrl) {
+    return { kind: 'url', mediaType: 'url', url: quotedUrl.url, platform: quotedUrl.platform };
+  }
+
+  return null;
+}
+
+const MAX_EXTRACTED_AUDIO_BYTES = 25 * 1024 * 1024;
+
+async function extractAudioToMp3(inputPath, outputPath, { startAt = null, endAt = null, bitrateKbps = 192 } = {}) {
+  const trimArgs = [];
+  if (startAt > 0) {
+    trimArgs.push('-ss', startAt.toFixed(3));
+    if (endAt > startAt) {
+      trimArgs.push('-t', (endAt - startAt).toFixed(3));
+    }
+  } else if (endAt > 0) {
+    trimArgs.push('-t', endAt.toFixed(3));
+  }
+
+  const bitrates = [bitrateKbps, 128, 96].filter((v, idx, arr) => v <= bitrateKbps && arr.indexOf(v) === idx);
+  for (const kbps of bitrates) {
+    await runFfmpegChannelLayoutSafe([
+      '-y',
+      '-i', inputPath,
+      ...trimArgs,
+      '-map', '0:a:0',
+      '-vn',
+      '-sn',
+      '-dn',
+      '-c:a', 'libmp3lame',
+      '-b:a', `${kbps}k`,
+      '-ar', '44100',
+      outputPath,
+    ], { lowPriority: true });
+    const stat = await fs.stat(outputPath);
+    if (stat.size <= MAX_EXTRACTED_AUDIO_BYTES) {
+      return outputPath;
+    }
+  }
+  throw new Error('AUDIO_TOO_HEAVY');
+}
+
+async function downloadSocialAudioWithYtDlp(url, jobDir) {
+  const outTemplate = path.join(jobDir, 'extracted_url.%(ext)s');
+  const ytArgs = [
+    '--no-playlist',
+    '--no-warnings',
+    '--max-filesize', '50M',
+    '-f', 'bestaudio/best',
+    '-x',
+    '--audio-format', 'mp3',
+    '--audio-quality', '192K',
+    '-o', outTemplate,
+    url,
+  ];
+  try {
+    await fs.access(CONFIG.downloadCookiesFile);
+    ytArgs.splice(3, 0, '--cookies', CONFIG.downloadCookiesFile);
+  } catch {}
+
+  await execFileAsync('yt-dlp', ytArgs, {
+    timeout: CONFIG.downloadTimeoutMs,
+    maxBuffer: 10 * 1024 * 1024,
+  });
+
+  const files = await fs.readdir(jobDir);
+  const mp3Name = files.find((f) => f.startsWith('extracted_url.') && f.endsWith('.mp3'));
+  if (!mp3Name) {
+    throw new Error('yt-dlp no generó el archivo MP3');
+  }
+  const rawMp3Path = path.join(jobDir, mp3Name);
+  const stat = await fs.stat(rawMp3Path);
+  if (stat.size > MAX_EXTRACTED_AUDIO_BYTES) {
+    const shrunkPath = path.join(jobDir, 'extracted_shrunk.mp3');
+    return await extractAudioToMp3(rawMp3Path, shrunkPath, { bitrateKbps: 128 });
+  }
+  return rawMp3Path;
+}
+
+async function handleAudioExtractJob(msg, content, commandName, text, ackPromise = null, preResolved = undefined) {
+  const startedAt = Date.now();
+  await refreshExternalConfig();
+  const sock = await waitForActiveSock();
+  if (!sock) {
+    logLine('WARN', `[DESCARTADO] Sin conexión activa para ${commandName}`);
+    return;
+  }
+
+  const jid = msg.key.remoteJid;
+  const p = parseCommandPrefix(commandName)?.prefix || CONFIG.commandPrefixes[0] || '/';
+  const source = preResolved !== undefined ? preResolved : resolveAudioExtractSource(msg, content, text);
+
+  if (!ackPromise) {
+    await markMessageReadIfPrivate(sock, msg);
+  }
+
+  if (!source) {
+    await sendQueue.enqueue(() => sendHumanTextReply(
+      sock,
+      jid,
+      msg,
+      `Usa *${p}audio* respondiendo a un *video*, *audio*, *sticker con sonido* o *enlace* (TikTok, YouTube, IG, X, FB, Reddit, Pinterest), o pega el enlace junto al comando.\nEjemplo: *${p}audio https://vm.tiktok.com/...*`
+    ));
+    return;
+  }
+
+  if (!ackPromise) {
+    await sock.sendPresenceUpdate('composing', jid).catch(() => {});
+  }
+  const targetDelay = randomBetween(
+    CONFIG.minReplyDelayMs,
+    CONFIG.minReplyDelayMs + CONFIG.extraRandomDelayMs
+  );
+  const delayPromise = sleep(targetDelay);
+  activeJobsByChat.set(jid, (activeJobsByChat.get(jid) || 0) + 1);
+
+  const jobDir = path.join(CONFIG.tempRoot, crypto.randomUUID());
+  await fs.mkdir(jobDir, { recursive: true });
+  const steps = createStepTimer();
+
+  const replyText = async (msgText) => {
+    await waitAfterAck(ackPromise, delayPromise);
+    const replySock = activeSock || sock;
+    await sendQueue.enqueue(async () => {
+      const sent = await replySock.sendMessage(jid, { text: msgText }, { quoted: msg }).catch(() => null);
+      trackSentMessageId(sent?.key?.id);
+    });
+  };
+
+  try {
+    let mp3Path = path.join(jobDir, 'audio_out.mp3');
+
+    if (source.kind === 'media') {
+      const rawBuf = await downloadBuffer(sock, source.key, source.message);
+      const inputPath = path.join(jobDir, 'input.media');
+      await fs.writeFile(inputPath, rawBuf);
+      steps.mark(`descarga (${(rawBuf.length / 1024).toFixed(0)} KB)`);
+      if (!(await hasAudioStream(inputPath))) {
+        await replyText('Ese video o archivo no tiene pista de audio.');
+        return;
+      }
+      mp3Path = await extractAudioToMp3(inputPath, mp3Path);
+      steps.mark('MP3');
+    } else if (source.kind === 'sticker') {
+      const rawSticker = await downloadBuffer(sock, source.qKey, { stickerMessage: source.sticker });
+      const img = new Webp.Image();
+      await img.load(rawSticker);
+      const resolvedAudio = resolveStickerAudio({
+        qKey: source.qKey,
+        quotedMsg: source.quotedMsg,
+        quotedSticker: source.sticker,
+        rawSticker,
+        webpImg: img,
+      });
+      if (!resolvedAudio.audioMessage && resolvedAudio.exifSoundSha) {
+        logLine('WARN', `[AUDIO STICKER] [${jobTag(msg)}] Sticker con sound-sha256 sin audio en cita ni en caché.`);
+        await replyText(
+          `Ese sticker tiene sonido, pero WhatsApp quita el audio al citarlo cuando el bot no lo ha visto antes. Reenvía el sticker con sonido al chat y vuelve a responderle con *${p}audio*.`
+        );
+        return;
+      }
+      if (!resolvedAudio.audioMessage) {
+        await replyText('Ese sticker no tiene sonido.');
+        return;
+      }
+      const rawAudio = await downloadBuffer(
+        sock,
+        resolvedAudio.audioKey || source.qKey,
+        { audioMessage: resolvedAudio.audioMessage }
+      );
+      const stickerAudioPath = path.join(jobDir, 'sticker_audio.media');
+      await fs.writeFile(stickerAudioPath, rawAudio);
+      steps.mark(`descarga sticker (${(rawAudio.length / 1024).toFixed(0)} KB)`);
+      if (!(await hasAudioStream(stickerAudioPath))) {
+        await replyText('Ese sticker no tiene sonido.');
+        return;
+      }
+      mp3Path = await extractAudioToMp3(stickerAudioPath, mp3Path);
+      steps.mark('MP3');
+    } else if (source.kind === 'url') {
+      if (source.platform === 'TikTok') {
+        let usedTikWm = false;
+        if (!/\/photo\/\d+/i.test(source.url)) {
+          try {
+            mp3Path = await downloadSocialAudioWithYtDlp(source.url, jobDir);
+            steps.mark('descarga TikTok (yt-dlp)');
+          } catch (ytErr) {
+            if (ytErr?.message === 'AUDIO_TOO_HEAVY') throw ytErr;
+            logLine('WARN', `[AUDIO TikTok yt-dlp fallback] ${ytErr?.message || ytErr}`);
+            usedTikWm = true;
+          }
+        } else {
+          usedTikWm = true;
+        }
+        if (usedTikWm) {
+          const ttMedia = await downloadTikTokWithTikWm(source.url, jobDir);
+          steps.mark(`descarga TikTok (${ttMedia.via})`);
+          if (ttMedia.type === 'slideshow') {
+            if (!ttMedia.audioPath || !(await hasAudioStream(ttMedia.audioPath))) {
+              await replyText('Ese enlace de TikTok no tiene pista de audio.');
+              return;
+            }
+            mp3Path = await extractAudioToMp3(ttMedia.audioPath, mp3Path, {
+              startAt: ttMedia.audioStartAt,
+              endAt: ttMedia.audioEndAt,
+            });
+          } else {
+            if (!(await hasAudioStream(ttMedia.videoPath))) {
+              await replyText('Ese enlace de TikTok no tiene pista de audio.');
+              return;
+            }
+            mp3Path = await extractAudioToMp3(ttMedia.videoPath, mp3Path);
+          }
+          steps.mark('MP3');
+        }
+      } else {
+        mp3Path = await downloadSocialAudioWithYtDlp(source.url, jobDir);
+        steps.mark(`descarga ${source.platform} (yt-dlp)`);
+      }
+    }
+
+    const durationSec = await getMediaDuration(mp3Path).catch(() => 1);
+    const mp3Buffer = await fs.readFile(mp3Path);
+    if (mp3Buffer.length > MAX_EXTRACTED_AUDIO_BYTES) {
+      throw new Error('AUDIO_TOO_HEAVY');
+    }
+
+    await waitAfterAck(ackPromise, delayPromise);
+    steps.mark('espera anti-ban');
+
+    const sendSock = (await waitForActiveSock()) || sock;
+    if (isGroupJid(jid)) {
+      await warmGroupMetadata(sendSock, jid).catch(() => {});
+    }
+
+    const uploaded = await prepareWAMessageMedia(
+      { audio: mp3Buffer, mimetype: 'audio/mpeg', ptt: false },
+      uploadOptions(sendSock)
+    );
+    steps.mark('subida');
+
+    const audioWaMsg = generateWAMessageFromContent(
+      jid,
+      {
+        audioMessage: {
+          ...uploaded.audioMessage,
+          mimetype: 'audio/mpeg',
+          ptt: false,
+          seconds: Math.max(1, Math.round(durationSec || 1)),
+        },
+      },
+      { userJid: sendSock.user.id, ...(CONFIG.quoteReply ? { quoted: msg } : {}) }
+    );
+
+    await sendQueue.enqueue(async () => {
+      trackSentMessageId(audioWaMsg.key.id);
+      await sendSock.relayMessage(jid, audioWaMsg.message, { messageId: audioWaMsg.key.id });
+    });
+    steps.mark('envío');
+
+    logLine(
+      'INFO',
+      `[OK] [${jobTag(msg)}] ${commandName} (${source.platform || source.mediaType}) -> ${jid} | ${durationSec.toFixed(1)}s · ${(mp3Buffer.length / 1024).toFixed(0)} KB | ${formatJobTiming(msg, startedAt)} | ${steps}`
+    );
+  } catch (err) {
+    const m = String(err?.message || err || '');
+    let userMsg = 'No pude extraer el audio. Verifica que el archivo o enlace sea público y tenga sonido.';
+    if (m === 'AUDIO_TOO_HEAVY' || /max-filesize|File is larger/i.test(m)) {
+      userMsg = 'El audio extraído supera el límite de 25 MB.';
+    } else if (/Sign in to confirm|age|private|restrict|login|cookies|unavailable/i.test(m)) {
+      userMsg = 'No se pudo acceder a ese medio (puede ser privado, tener restricción o requerir sesión).';
+    }
+    logLine('ERR', `[AUDIO ERROR] [${jobTag(msg)}]`, err?.stack || m, `| ${steps}`);
+    await replyText(userMsg);
+  } finally {
+    const current = activeJobsByChat.get(jid) || 1;
+    const next = current - 1;
+    if (next <= 0) {
+      activeJobsByChat.delete(jid);
+      await (activeSock || sock).sendPresenceUpdate('paused', jid).catch(() => {});
+    } else {
+      activeJobsByChat.set(jid, next);
+    }
+    await fs.rm(jobDir, { recursive: true, force: true }).catch(() => {});
+  }
+}
+
+function parseStickerUrlFallback(msg, content, text, normalizedTokens, baseSpec, displayCommandName) {
+  let found = extractSupportedVideoUrl(text);
+  if (!found) {
+    const quoted = getQuotedContext(content);
+    const quotedText = extractCommandText(quoted?.quotedMessage);
+    const quotedCaption = quoted?.quotedMessage?.documentMessage?.caption;
+    found = extractSupportedVideoUrl(quotedText) || extractSupportedVideoUrl(quotedCaption);
+  }
+  if (!found) return null;
+
+  const firstRaw = normalizedTokens?.[0]?.toLowerCase() || '';
+  let posExplicit = /[1-7]$/.test(firstRaw);
+  let posOverride = null;
+  let strategy = baseSpec.strategy || 'fluid';
+  let loopSeconds = baseSpec.loopSeconds ?? null;
+  let loopStart = baseSpec.loopStart ?? 0;
+
+  for (const rawTok of (normalizedTokens || []).slice(1)) {
+    const tok = rawTok.toLowerCase();
+    if (/^https?:\/\//.test(tok)) continue;
+
+    if (tok === 'fijo' || tok === 'estatico' || tok === 'estático') {
+      strategy = 'static';
+      continue;
+    }
+    if (tok === 'nitido' || tok === 'nítido' || tok === 'n') {
+      strategy = 'sharp';
+      continue;
+    }
+    if (tok === 'medio') {
+      strategy = 'medium';
+      continue;
+    }
+    if (tok === 'largo' || tok === 'fluido') {
+      strategy = 'fluid';
+      continue;
+    }
+    if (tok === 'loop') {
+      strategy = 'loop';
+      continue;
+    }
+
+    const parsedTime = parseTimestampToken(tok);
+    if (parsedTime) {
+      if (parsedTime.kind === 'timestamp') {
+        loopStart = parsedTime.seconds;
+      } else if (parsedTime.kind === 'seconds') {
+        loopSeconds = clampLoopDuration(parsedTime.seconds);
+      } else if (/^[1-7]$/.test(tok) && (!posExplicit || strategy !== 'loop')) {
+        posOverride = POSITIONS[Number.parseInt(tok, 10)] || null;
+        posExplicit = true;
+      } else if (strategy === 'loop' && loopSeconds === null) {
+        loopSeconds = clampLoopDuration(parsedTime.seconds);
+      } else if (strategy === 'loop') {
+        loopStart = parsedTime.seconds;
+      }
+    }
+  }
+
+  const finalLoopSeconds = loopSeconds ?? CONFIG.defaultLoopSeconds;
+  const strategyLabel = strategy === 'static'
+    ? 'estático'
+    : strategy === 'sharp'
+      ? 'nítido'
+      : strategy === 'medium'
+        ? 'medio'
+        : strategy === 'loop'
+          ? (loopStart > 0 ? `loop ${finalLoopSeconds}s desde ${formatClockTime(loopStart)}` : `loop ${finalLoopSeconds}s`)
+          : 'fluido';
+
+  const posFields = posOverride || {};
+  const finalPosLabel = posOverride?.posLabel || baseSpec.posLabel || 'centro';
+  const suffixParts = [];
+  if (baseSpec.trimBlackBars) {
+    suffixParts.push(`sin bordes negros${baseSpec.trimBlackBars === 'aggressive' ? ' (agresivo)' : ''}`);
+  }
+  const suffixStr = suffixParts.length ? ` (${suffixParts.join(', ')})` : '';
+
+  return {
+    commandName: displayCommandName,
+    url: found.url,
+    platform: found.platform,
+    commandSpec: {
+      ...baseSpec,
+      ...posFields,
+      strategy,
+      ...(strategy === 'loop' ? { loopSeconds: finalLoopSeconds, loopStart } : {}),
+      platform: found.platform,
+      label: `${found.platform} ${strategyLabel} ${finalPosLabel}${suffixStr}`,
+    },
+  };
+}
+
 async function handleToImgJob(msg, content, commandName, ackPromise = null) {
   const startedAt = Date.now();
   await refreshExternalConfig();
@@ -7965,7 +8608,7 @@ async function startBot() {
         clearPairingCodeFile();
         logLine(
           'INFO',
-          `[CONECTADO] Bot activo (${CONFIG.botNumber}) | Privado: ${CONFIG.privateOnlyOwnerAndSelf ? 'solo dueño+propio' : 'todos'} | Grupos: ${CONFIG.respondInGroupsOnlySelf ? `por permiso (|permiso-on) · ${dynamicAllowedGroups.size + CONFIG.allowedGroupJids.length} habilitado(s) · ACK ${CONFIG.groupAckMode} · cooldown ${Math.round(CONFIG.groupUserCooldownMs / 1000)}s` : 'desactivado'} | Tope/min: ${CONFIG.maxStickersPerMinutePerUser || '∞'} por usuario · ${CONFIG.maxStickersPerMinuteGlobal || '∞'} total | Prefijos: ${CONFIG.commandPrefixes.join(' ')} | Comandos: /s1..7, /largo[1..7], /medio[1..7], /nitido[1..7], /loop[1..7], /fijo[1..7], /tktk, /dl, /descargar, /play, /yt, /robar, /toimg, /r1..5, /brat, /bratvid, /brat-voz/-mujer/-es/-robot/-dora/-alex/-santa (experimental), /borde, /borderon, /borderoff, /autoson, /autodlon, -border, -border2, -tk0, /id, /menu (/help, .menu)`
+          `[CONECTADO] Bot activo (${CONFIG.botNumber}) | Privado: ${CONFIG.privateOnlyOwnerAndSelf ? 'solo dueño+propio' : 'todos'} | Grupos: ${CONFIG.respondInGroupsOnlySelf ? `por permiso (|permiso-on) · ${dynamicAllowedGroups.size + CONFIG.allowedGroupJids.length} habilitado(s) · ACK ${CONFIG.groupAckMode} · cooldown ${Math.round(CONFIG.groupUserCooldownMs / 1000)}s` : 'desactivado'} | Tope/min: ${CONFIG.maxStickersPerMinutePerUser || '∞'} por usuario · ${CONFIG.maxStickersPerMinuteGlobal || '∞'} total | Prefijos: ${CONFIG.commandPrefixes.join(' ')} | Comandos: /s1..7, /largo[1..7], /medio[1..7], /nitido[1..7], /loop[1..7], /fijo[1..7], /tktk, /dl, /descargar, /play, /yt, /audio, /robar, /toimg, /r1..5, /brat, /bratvid, /brat-voz/-mujer/-es/-robot/-dora/-alex/-santa (experimental), /borde, /borderon, /borderoff, /autoson, /autodlon, -border, -border2, -tk0, /id, /menu (/help, .menu)`
         );
       }
 
@@ -8539,6 +9182,21 @@ async function startBot() {
           continue;
         }
 
+        if (AUDIO_EXTRACT_COMMANDS.has(firstToken)) {
+          const audioSource = resolveAudioExtractSource(msg, content, text);
+          const targetQueue = audioSource?.kind === 'url' ? downloadQueue : processingQueue;
+          const queuePosA = targetQueue.activeCount + targetQueue.pendingCount + 1;
+          const ackPromise = audioSource
+            ? scheduleAckReply(msg, buildAckText(displayFirstToken, null, 'audio', null, queuePosA))
+            : null;
+          logLine(
+            'INFO',
+            `[COLA] [${jobTag(msg)}] ${displayFirstToken} (${audioSource ? (audioSource.platform || audioSource.mediaType) : 'sin fuente'}) de ${jid}${msg.key.fromMe ? ' (propio)' : ''} (posición: ${queuePosA})`
+          );
+          targetQueue.enqueue(() => handleAudioExtractJob(msg, content, displayFirstToken, text, ackPromise, audioSource));
+          continue;
+        }
+
         const loopCmd = parseLoopCommand(normalizedTokens);
 
         let longKey = firstToken;
@@ -8570,27 +9228,57 @@ async function startBot() {
             logLine('INFO', `[COLA] [${jobTag(msg)}] ${displayFirstToken} guardar portada (${staticSpec.label}) de ${jid}${msg.key.fromMe ? ' (propio)' : ''} (posición: ${queuePos})`);
             processingQueue.enqueue(() => handleSaveStaticCoverJob(msg, resolved.imageSource, displayFirstToken, staticSpec));
           } else {
-            const canAck = resolved.sources
-              && (resolved.sources.mode !== 'saved-image+audio' || Boolean(await readSavedStaticCover(getCoverOwnerKey(msg))));
-            const ackPromise = canAck
-              ? scheduleAckReply(msg, buildAckText(displayFirstToken, staticSpec, 'sticker', resolved.sources, queuePos))
+            const socialParsed = !resolved.sources
+              ? parseStickerUrlFallback(msg, content, text, normalizedTokens, staticSpec, displayFirstToken)
               : null;
-            logLine(
-              'INFO',
-              `[COLA] [${jobTag(msg)}] ${displayFirstToken} (${staticSpec.label}) de ${jid}${msg.key.fromMe ? ' (propio)' : ''} (posición: ${queuePos})`
-            );
-            processingQueue.enqueue(() => handleStickerJob(msg, content, displayFirstToken, staticSpec, ackPromise, resolved.sources));
+            if (socialParsed) {
+              const ackPromise = scheduleAckReply(
+                msg,
+                buildAckText(socialParsed.commandName, socialParsed.commandSpec, 'tiktok', null, queuePos)
+              );
+              logLine(
+                'INFO',
+                `[COLA] [${jobTag(msg)}] ${socialParsed.commandName} (${socialParsed.commandSpec.label}) de ${jid}${msg.key.fromMe ? ' (propio)' : ''} (posición: ${queuePos})`
+              );
+              processingQueue.enqueue(() => handleSocialUrlStickerJob(msg, socialParsed, ackPromise));
+            } else {
+              const canAck = resolved.sources
+                && (resolved.sources.mode !== 'saved-image+audio' || Boolean(await readSavedStaticCover(getCoverOwnerKey(msg))));
+              const ackPromise = canAck
+                ? scheduleAckReply(msg, buildAckText(displayFirstToken, staticSpec, 'sticker', resolved.sources, queuePos))
+                : null;
+              logLine(
+                'INFO',
+                `[COLA] [${jobTag(msg)}] ${displayFirstToken} (${staticSpec.label}) de ${jid}${msg.key.fromMe ? ' (propio)' : ''} (posición: ${queuePos})`
+              );
+              processingQueue.enqueue(() => handleStickerJob(msg, content, displayFirstToken, staticSpec, ackPromise, resolved.sources));
+            }
           }
         } else if (stickerSpec) {
           const sources = resolveMediaSources(msg, content);
-          const ackPromise = sources
-            ? scheduleAckReply(msg, buildAckText(displayStickerCommand, stickerSpec, 'sticker', sources, queuePos))
+          const socialParsed = !sources
+            ? parseStickerUrlFallback(msg, content, text, normalizedTokens, stickerSpec, displayStickerCommand)
             : null;
-          logLine(
-            'INFO',
-            `[COLA] [${jobTag(msg)}] ${displayStickerCommand} (${stickerSpec.label}) de ${jid}${msg.key.fromMe ? ' (propio)' : ''} (posición: ${queuePos})`
-          );
-          processingQueue.enqueue(() => handleStickerJob(msg, content, displayStickerCommand, stickerSpec, ackPromise, sources));
+          if (socialParsed) {
+            const ackPromise = scheduleAckReply(
+              msg,
+              buildAckText(socialParsed.commandName, socialParsed.commandSpec, 'tiktok', null, queuePos)
+            );
+            logLine(
+              'INFO',
+              `[COLA] [${jobTag(msg)}] ${socialParsed.commandName} (${socialParsed.commandSpec.label}) de ${jid}${msg.key.fromMe ? ' (propio)' : ''} (posición: ${queuePos})`
+            );
+            processingQueue.enqueue(() => handleSocialUrlStickerJob(msg, socialParsed, ackPromise));
+          } else {
+            const ackPromise = sources
+              ? scheduleAckReply(msg, buildAckText(displayStickerCommand, stickerSpec, 'sticker', sources, queuePos))
+              : null;
+            logLine(
+              'INFO',
+              `[COLA] [${jobTag(msg)}] ${displayStickerCommand} (${stickerSpec.label}) de ${jid}${msg.key.fromMe ? ' (propio)' : ''} (posición: ${queuePos})`
+            );
+            processingQueue.enqueue(() => handleStickerJob(msg, content, displayStickerCommand, stickerSpec, ackPromise, sources));
+          }
         } else {
           const media = resolveCropMediaSource(msg, content);
           const ackPromise = media
